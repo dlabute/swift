@@ -1,0 +1,1 @@
+Reduce gravity M2L lock contention by copying multipoles under short-lived locks, computing symmetric field tensor contributions locally, and accumulating each contribution under a separate exclusive lock. Also correct the duplicated tensor initialization debug check. No reader-writer lock dependency.
