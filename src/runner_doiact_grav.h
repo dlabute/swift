@@ -56,6 +56,30 @@ void runner_dopair_grav_pp(struct runner *r, struct cell *ci, struct cell *cj,
                            const int symmetric, const int allow_mpole);
 
 /**
+ * @brief Copy out a cell's multipole and centre of mass under a lock.
+ *
+ * @param c The #cell to read.
+ * @param multi Destination for the multipole copy.
+ * @param com Destination for the centre of mass copy.
+ */
+static INLINE void runner_grav_extract_multipole(struct cell *c,
+                                              struct multipole *multi,
+                                              double com[3]) {
+
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  lock_lock(&c->grav.mlock);
+  #endif
+  *multi = c->grav.multipole->m_pole;
+  com[0] = c->grav.multipole->CoM[0];
+  com[1] = c->grav.multipole->CoM[1];
+  com[2] = c->grav.multipole->CoM[2];
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  if (lock_unlock(&c->grav.mlock) != 0)
+    error("Failed to unlock multipole");
+  #endif
+}
+
+/**
  * @brief Computes the interaction of the field tensor in a cell with the
  * multipole of another cell.
  *
@@ -82,13 +106,10 @@ static INLINE void runner_dopair_grav_mm_nonsym(struct runner *r,
   /* Anything to do here? */
   if (!cell_is_active_gravity_mm(ci, e) || ci->nodeID != engine_rank) return;
 
-  /* Short-cut to the multipole */
-  const struct multipole *multi_j = &cj->grav.multipole->m_pole;
-
 #ifdef SWIFT_DEBUG_CHECKS
   if (ci == cj) error("Interacting a cell with itself using M2L");
 
-  if (multi_j->num_gpart == 0)
+  if (cj->grav.multipole->m_pole.num_gpart == 0)
     error("Multipole does not seem to have been set.");
 
   if (ci->grav.multipole->pot.ti_init != e->ti_current)
@@ -101,27 +122,22 @@ static INLINE void runner_dopair_grav_mm_nonsym(struct runner *r,
         cj->grav.ti_old_multipole, cj->nodeID, ci->nodeID, e->ti_current);
 #endif
 
-#ifndef SWIFT_TASKS_WITHOUT_ATOMICS
-  /* Lock the multipoles
-   * Note we impose a hierarchy to solve the dining philosopher problem */
-  if (ci < cj) {
-    lock_lock(&ci->grav.mlock);
-    lock_lock(&cj->grav.mlock);
-  } else {
-    lock_lock(&cj->grav.mlock);
-    lock_lock(&ci->grav.mlock);
-  }
-#endif
+  /* Copy cj's multipole and centre of mass onto the stack. */
+  struct multipole multi_j;
+  double com_j[3];
+  runner_grav_extract_multipole(cj, &multi_j, com_j);
 
-  /* Let's interact at this level */
-  gravity_M2L_nonsym(&ci->grav.multipole->pot, multi_j, ci->grav.multipole->CoM,
-                     cj->grav.multipole->CoM, props, periodic, dim, r_s_inv);
-
-#ifndef SWIFT_TASKS_WITHOUT_ATOMICS
-  /* Unlock the multipoles */
-  if (lock_unlock(&ci->grav.mlock) != 0) error("Failed to unlock multipole");
-  if (lock_unlock(&cj->grav.mlock) != 0) error("Failed to unlock multipole");
-#endif
+  /* Acquire the write lock and use the copied data to update ci. */
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  lock_lock(&ci->grav.mlock);
+  #endif
+  gravity_M2L_nonsym(&ci->grav.multipole->pot, &multi_j,
+                     ci->grav.multipole->CoM, com_j, props, periodic, dim,
+                     r_s_inv);
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  if (lock_unlock(&ci->grav.mlock) != 0)
+    error("Failed to unlock multipole");
+  #endif
 
   TIMER_TOC(timer_dopair_grav_mm);
 }
@@ -152,17 +168,13 @@ static INLINE void runner_dopair_grav_mm_symmetric(struct runner *r,
       (!cell_is_active_gravity_mm(cj, e) || cj->nodeID != engine_rank))
     error("Invalid state in symmetric M-M calculation!");
 
-  /* Short-cut to the multipole */
-  const struct multipole *multi_i = &ci->grav.multipole->m_pole;
-  const struct multipole *multi_j = &cj->grav.multipole->m_pole;
-
 #ifdef SWIFT_DEBUG_CHECKS
   if (ci == cj) error("Interacting a cell with itself using M2L");
 
-  if (multi_i->num_gpart == 0)
+  if (ci->grav.multipole->m_pole.num_gpart == 0)
     error("Multipole i does not seem to have been set.");
 
-  if (multi_j->num_gpart == 0)
+  if (cj->grav.multipole->m_pole.num_gpart == 0)
     error("Multipole j does not seem to have been set.");
 
   if (ci->grav.multipole->pot.ti_init != e->ti_current)
@@ -184,28 +196,40 @@ static INLINE void runner_dopair_grav_mm_symmetric(struct runner *r,
         cj->grav.ti_old_multipole, cj->nodeID, ci->nodeID, e->ti_current);
 #endif
 
-#ifndef SWIFT_TASKS_WITHOUT_ATOMICS
-  /* Lock the multipoles
-   * Note we impose a hierarchy to solve the dining philosopher problem */
-  if (ci < cj) {
-    lock_lock(&ci->grav.mlock);
-    lock_lock(&cj->grav.mlock);
-  } else {
-    lock_lock(&cj->grav.mlock);
-    lock_lock(&ci->grav.mlock);
-  }
-#endif
+  /* Copy both multipoles and centres of mass onto the stack. */
+  struct multipole multi_i, multi_j;
+  double com_i[3], com_j[3];
+  runner_grav_extract_multipole(ci, &multi_i, com_i);
+  runner_grav_extract_multipole(cj, &multi_j, com_j);
+
+  /* Compute both field tensor contributions on the stack. */
+  struct grav_tensor pot_i, pot_j;
+  gravity_field_tensors_init(&pot_i, e->ti_current);
+  gravity_field_tensors_init(&pot_j, e->ti_current);
 
   /* Let's interact at this level */
-  gravity_M2L_symmetric(&ci->grav.multipole->pot, &cj->grav.multipole->pot,
-                        multi_i, multi_j, ci->grav.multipole->CoM,
-                        cj->grav.multipole->CoM, props, periodic, dim, r_s_inv);
+  gravity_M2L_symmetric(&pot_i, &pot_j, &multi_i, &multi_j,
+                        com_i, com_j, props, periodic, dim, r_s_inv);
 
-#ifndef SWIFT_TASKS_WITHOUT_ATOMICS
-  /* Unlock the multipoles */
-  if (lock_unlock(&ci->grav.mlock) != 0) error("Failed to unlock multipole");
-  if (lock_unlock(&cj->grav.mlock) != 0) error("Failed to unlock multipole");
-#endif
+  /* Accumulate cj's contribution under its write lock. */
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  lock_lock(&cj->grav.mlock);
+  #endif
+  gravity_field_tensors_add(&cj->grav.multipole->pot, &pot_j);
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  if (lock_unlock(&cj->grav.mlock) != 0)
+    error("Failed to unlock multipole");
+  #endif
+
+  /* Accumulate ci's contribution under its write lock. */
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  lock_lock(&ci->grav.mlock);
+  #endif
+  gravity_field_tensors_add(&ci->grav.multipole->pot, &pot_i);
+  #ifndef SWIFT_TASKS_WITHOUT_ATOMICS
+  if (lock_unlock(&ci->grav.mlock) != 0)
+    error("Failed to unlock multipole");
+  #endif
 
   TIMER_TOC(timer_dopair_grav_mm);
 }
