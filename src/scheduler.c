@@ -940,13 +940,23 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
         qid = t->ci->super->owner;
         owner = &t->ci->super->owner;
         break;
-      case task_type_pair:
+      case task_type_pair:   /* Decide which pair should own the task */
         qid = t->ci->super->owner;
         owner = &t->ci->super->owner;
-        if ((qid < 0) ||
-            ((t->cj->super->owner > -1) &&
-             (s->queues[qid].count > s->queues[t->cj->super->owner].count))) {
-          qid = t->cj->super->owner;
+        int cj_qid = t->cj->super->owner;
+
+        if (qid < 0) {           /* No ci queue, so no decision. Use cj. */
+          qid = cj_qid;
+          owner = &t->cj->super->owner;
+          break;
+        }
+        if (cj_qid < 0) break;   /* No cj. No decision to make. */
+
+        /* Select ci or cj with the fewest current and incoming tasks */
+        int depth = s->queues[qid].count + s->queues[qid].count_incoming;
+        int cj_depth = s->queues[cj_qid].count + s->queues[cj_qid].count_incoming;
+        if( depth > cj_depth ) {
+          qid = cj_qid;
           owner = &t->cj->super->owner;
         }
         break;
