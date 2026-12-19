@@ -26,6 +26,9 @@
 #include "cell.h"
 
 /* Local headers */
+#include "active.h"
+#include "engine.h"
+#include "feedback.h"
 #include "gravity.h"
 
 /**
@@ -230,6 +233,113 @@ void cell_unpack_bpart_swallow(struct cell *c,
 
   for (size_t i = 0; i < count; ++i) {
     bparts[i].merger_data = data[i];
+  }
+}
+
+/*
+ * Packed gas particle messages (rho, gradient and part_prep1).
+ *
+ * Only the particles the sender changed in that phase are sent, each as a
+ * whole #part record, together with its index in the cell's particle array.
+ * The buffer holds, one after the other with no padding:
+ *
+ *   int count | count x int index | count x struct part
+ *
+ * The receiver posts a buffer sized for every particle in the cell and reads
+ * the count from the start of what arrived.
+ */
+
+/**
+ * @brief Size in bytes of a packed gas particle message holding @c count
+ * particles.
+ *
+ * @param count The number of particles in the message.
+ */
+size_t cell_packed_parts_message_size(const size_t count) {
+  return sizeof(int) * (1 + count) + sizeof(struct part) * count;
+}
+
+/**
+ * @brief Pack the gas particles of a cell that changed in the given phase.
+ *
+ * rho and gradient: the density, ghost and gradient loops only write to
+ * active particles, so those are the ones sent.
+ *
+ * part_prep1: the prep1 loop only writes SNII_star_largest_id, which the drift
+ * resets to -1 before this step's xv is sent. The particles a SNII ray
+ * targeted, i.e. whose value is no longer -1, are the ones sent.
+ *
+ * @param c The #cell being sent.
+ * @param subtype The communication sub-type (rho, gradient or part_prep1).
+ * @param e The #engine.
+ * @param buffer The buffer to pack into, of at least
+ * cell_packed_parts_message_size(c->hydro.count) bytes.
+ *
+ * @return The number of bytes packed.
+ */
+size_t cell_pack_changed_parts(const struct cell *c,
+                               const enum task_subtypes subtype,
+                               const struct engine *e, char *buffer) {
+
+  const struct part *parts = c->hydro.parts;
+  const int nr_parts = c->hydro.count;
+  int *indices = (int *)buffer + 1;
+  int count = 0;
+
+  for (int k = 0; k < nr_parts; k++) {
+    const struct part *p = &parts[k];
+    if (part_is_inhibited(p, e)) continue;
+
+    int changed = 0;
+    if (subtype == task_subtype_rho || subtype == task_subtype_gradient) {
+      changed = part_is_active(p, e);
+    }
+#ifdef EXTRA_STAR_LOOPS
+    else if (subtype == task_subtype_part_prep1) {
+      changed = (p->feedback_data.SNII_star_largest_id != -1);
+    }
+#endif
+    else {
+      error("Sub-type %s is not sent as packed gas particles.",
+            subtaskID_names[subtype]);
+    }
+
+    if (changed) indices[count++] = k;
+  }
+
+  ((int *)buffer)[0] = count;
+
+  char *packed_parts = buffer + sizeof(int) * (1 + count);
+  for (int i = 0; i < count; i++) {
+    memcpy(packed_parts + i * sizeof(struct part), &parts[indices[i]],
+           sizeof(struct part));
+  }
+
+  return cell_packed_parts_message_size(count);
+}
+
+/**
+ * @brief Copy the particles of a packed gas particle message back to their
+ * places in the cell's particle array.
+ *
+ * @param c The foreign #cell that received the message.
+ * @param buffer The received message.
+ */
+void cell_unpack_changed_parts(struct cell *c, const char *buffer) {
+
+  const int count = ((const int *)buffer)[0];
+  const int *indices = (const int *)buffer + 1;
+  const char *packed_parts = buffer + sizeof(int) * (1 + count);
+  struct part *parts = c->hydro.parts;
+
+  for (int i = 0; i < count; i++) {
+#ifdef SWIFT_DEBUG_CHECKS
+    if (indices[i] < 0 || indices[i] >= c->hydro.count)
+      error("Packed particle index %d outside the cell (count=%d).",
+            indices[i], c->hydro.count);
+#endif
+    memcpy(&parts[indices[i]], packed_parts + i * sizeof(struct part),
+           sizeof(struct part));
   }
 }
 

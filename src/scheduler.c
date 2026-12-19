@@ -975,16 +975,23 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
           buff = t->buff = malloc(count);
 
         } else if (t->subtype == task_subtype_xv ||
-                   t->subtype == task_subtype_rho ||
-                   t->subtype == task_subtype_gradient ||
                    t->subtype == task_subtype_rt_gradient ||
-                   t->subtype == task_subtype_rt_transport ||
-                   t->subtype == task_subtype_part_prep1) {
+                   t->subtype == task_subtype_rt_transport) {
 
           count = t->ci->hydro.count;
           size = count * sizeof(struct part);
           type = part_mpi_type;
           buff = t->ci->hydro.parts;
+
+        } else if (t->subtype == task_subtype_rho ||
+                   t->subtype == task_subtype_gradient ||
+                   t->subtype == task_subtype_part_prep1) {
+
+          /* Room for every particle; the sender usually sends far fewer. */
+          size = cell_packed_parts_message_size(t->ci->hydro.count);
+          buff = t->buff = malloc(size);
+          if (buff == NULL)
+            error("Failed to allocate a packed gas particle recv buffer.");
 
         } else if (t->subtype == task_subtype_limiter) {
 
@@ -1086,16 +1093,24 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
                                   (struct black_holes_bpart_data *)t->buff);
 
         } else if (t->subtype == task_subtype_xv ||
-                   t->subtype == task_subtype_rho ||
-                   t->subtype == task_subtype_gradient ||
                    t->subtype == task_subtype_rt_gradient ||
-                   t->subtype == task_subtype_rt_transport ||
-                   t->subtype == task_subtype_part_prep1) {
+                   t->subtype == task_subtype_rt_transport) {
 
           count = t->ci->hydro.count;
           size = count * sizeof(struct part);
           type = part_mpi_type;
           buff = t->ci->hydro.parts;
+
+        } else if (t->subtype == task_subtype_rho ||
+                   t->subtype == task_subtype_gradient ||
+                   t->subtype == task_subtype_part_prep1) {
+
+          buff = t->buff =
+              malloc(cell_packed_parts_message_size(t->ci->hydro.count));
+          if (buff == NULL)
+            error("Failed to allocate a packed gas particle send buffer.");
+          size = cell_pack_changed_parts(t->ci, t->subtype, s->space->e,
+                                         (char *)buff);
 
         } else if (t->subtype == task_subtype_limiter) {
 
