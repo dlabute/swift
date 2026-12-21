@@ -639,13 +639,17 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
         break;
 
       case task_type_ghost:
-        if (t->ci == t->ci->hydro.super) cost = wscale * count_i;
+        /* Ghost tasks were split into sub-cell tasks in 2017, but the cost
+        * calculation remained restricted to super-cells, leaving the
+        * computational cost of sub-cell ghost tasks unaccounted for. */
+        /* if (t->ci == t->ci->hydro.super) */ cost = wscale * count_i;
         break;
       case task_type_extra_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * count_i;
         break;
       case task_type_stars_ghost:
-        if (t->ci == t->ci->hydro.super) cost = wscale * scount_i;
+        /* Same isse as for task_type_ghost */
+        /* if (t->ci == t->ci->hydro.super) */ cost = wscale * scount_i;
         break;
       case task_type_bh_density_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * bcount_i;
