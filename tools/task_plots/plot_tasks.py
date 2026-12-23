@@ -159,8 +159,10 @@ if args.verbose:
     for task in sorted(SUBCOLOURS.keys()):
         print("# " + task + ": " + SUBCOLOURS[task])
 
-#  Read input.
+#  Read input, keeping only the 13 standard columns of an MPI trace
+#  (any extra fields added at the end of each line are ignored).
 data = pl.loadtxt(infile)
+if data.shape[1] > 13: data = data[:, :13]
 
 #  Do we have an MPI file?
 full_step = data[0, :]
