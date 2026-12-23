@@ -1214,7 +1214,9 @@ struct task *scheduler_done(struct scheduler *s, struct task *t) {
     if (res < 1) {
       error("Negative wait!");
     } else if (res == 1) {
+      TIMER_TIC
       scheduler_enqueue(s, t2);
+      TIMER_TOC(timer_scheduler_enqueue);
     }
   }
 
@@ -1255,7 +1257,9 @@ struct task *scheduler_unlock(struct scheduler *s, struct task *t) {
     if (res < 1) {
       error("Negative wait!");
     } else if (res == 1) {
+      TIMER_TIC
       scheduler_enqueue(s, t2);
+      TIMER_TOC(timer_scheduler_enqueue);
     }
   }
 
