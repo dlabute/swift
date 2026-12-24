@@ -26,6 +26,46 @@
 
 #include "runner_doiact_black_holes.h"
 
+#if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY) && \
+    (defined(BLACK_HOLES_EAGLE) || defined(BLACK_HOLES_SPIN_JET))
+#define BH_DENSITY_AGN_RAYS 1
+
+#include "random.h"
+
+#if defined(BLACK_HOLES_EAGLE)
+enum { AGN_NR_RAYS = eagle_blackhole_number_of_rays };
+#else
+enum { AGN_NR_RAYS = spinjet_blackhole_number_of_rays };
+#endif
+
+/**
+ * @brief Draw the random numbers that set the directions of a black hole's
+ * isotropic AGN feedback rays.
+ *
+ * @param bi The #bpart.
+ * @param ti_current Current integer time value.
+ * @param bh_props The properties of the BH scheme.
+ * @param rand_theta_AGN (return) Random number in [0, 1[ for each ray's theta.
+ * @param rand_phi_AGN (return) Random number in [0, 1[ for each ray's phi.
+ */
+__attribute__((always_inline)) INLINE static void draw_AGN_ray_random_numbers(
+    const struct bpart *bi, const integertime_t ti_current,
+    const struct black_holes_props *bh_props,
+    double rand_theta_AGN[AGN_NR_RAYS], double rand_phi_AGN[AGN_NR_RAYS]) {
+
+  if (bh_props->feedback_model != AGN_isotropic_model) return;
+
+  for (int i = 0; i < AGN_NR_RAYS; i++) {
+    rand_theta_AGN[i] = random_unit_interval_part_ID_and_index(
+        bi->id, i, ti_current, random_number_isotropic_AGN_feedback_ray_theta);
+    rand_phi_AGN[i] = random_unit_interval_part_ID_and_index(
+        bi->id, i, ti_current, random_number_isotropic_AGN_feedback_ray_phi);
+  }
+}
+#else
+#define BH_DENSITY_AGN_RAYS 0
+#endif
+
 /**
  * @brief Calculate the number density of #part around the #bpart
  *
@@ -75,6 +115,14 @@ void DOSELF1_BH(struct runner *r, struct cell *c, int timer) {
                             (float)(bi->x[1] - c->loc[1]),
                             (float)(bi->x[2] - c->loc[2])};
 
+#if BH_DENSITY_AGN_RAYS
+      /* Draw the random numbers for this black hole's AGN feedback rays. */
+      double rand_theta_AGN[AGN_NR_RAYS];
+      double rand_phi_AGN[AGN_NR_RAYS];
+      draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
+                                  rand_theta_AGN, rand_phi_AGN);
+#endif
+
       /* Loop over the parts in cj. */
       for (int pjd = 0; pjd < count; pjd++) {
 
@@ -104,7 +152,12 @@ void DOSELF1_BH(struct runner *r, struct cell *c, int timer) {
         if (r2 < hig2) {
           IACT_BH_GAS(r2, dx, hi, hj, bi, pj, xpj, with_cosmology, cosmo,
                       e->gravity_properties, e->black_holes_properties,
-                      e->entropy_floor, ti_current, e->time);
+                      e->entropy_floor, ti_current,
+#if BH_DENSITY_AGN_RAYS
+                      e->time, rand_theta_AGN, rand_phi_AGN);
+#else
+                      e->time);
+#endif
 
           if (bi_is_local) {
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_SWALLOW)
@@ -245,6 +298,14 @@ void DO_NONSYM_PAIR1_BH_NAIVE(struct runner *r, struct cell *restrict ci,
                             (float)(bi->x[1] - (cj->loc[1] + shift[1])),
                             (float)(bi->x[2] - (cj->loc[2] + shift[2]))};
 
+#if BH_DENSITY_AGN_RAYS
+      /* Draw the random numbers for this black hole's AGN feedback rays. */
+      double rand_theta_AGN[AGN_NR_RAYS];
+      double rand_phi_AGN[AGN_NR_RAYS];
+      draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
+                                  rand_theta_AGN, rand_phi_AGN);
+#endif
+
       /* Loop over the parts in cj. */
       for (int pjd = 0; pjd < count_j; pjd++) {
 
@@ -274,7 +335,12 @@ void DO_NONSYM_PAIR1_BH_NAIVE(struct runner *r, struct cell *restrict ci,
         if (r2 < hig2) {
           IACT_BH_GAS(r2, dx, hi, hj, bi, pj, xpj, with_cosmology, cosmo,
                       e->gravity_properties, e->black_holes_properties,
-                      e->entropy_floor, ti_current, e->time);
+                      e->entropy_floor, ti_current,
+#if BH_DENSITY_AGN_RAYS
+                      e->time, rand_theta_AGN, rand_phi_AGN);
+#else
+                      e->time);
+#endif
 
           if (bi_is_local) {
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_SWALLOW)
@@ -429,6 +495,14 @@ void DOPAIR1_SUBSET_BH_NAIVE(struct runner *r, struct cell *restrict ci,
       error("Trying to correct smoothing length of inactive particle !");
 #endif
 
+#if BH_DENSITY_AGN_RAYS
+    /* Draw the random numbers for this black hole's AGN feedback rays. */
+    double rand_theta_AGN[AGN_NR_RAYS];
+    double rand_phi_AGN[AGN_NR_RAYS];
+    draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
+                                rand_theta_AGN, rand_phi_AGN);
+#endif
+
     /* Loop over the parts in cj. */
     for (int pjd = 0; pjd < count_j; pjd++) {
 
@@ -458,7 +532,12 @@ void DOPAIR1_SUBSET_BH_NAIVE(struct runner *r, struct cell *restrict ci,
       if (r2 < hig2) {
         IACT_BH_GAS(r2, dx, hi, hj, bi, pj, xpj, with_cosmology, cosmo,
                     e->gravity_properties, e->black_holes_properties,
-                    e->entropy_floor, ti_current, e->time);
+                    e->entropy_floor, ti_current,
+#if BH_DENSITY_AGN_RAYS
+                    e->time, rand_theta_AGN, rand_phi_AGN);
+#else
+                    e->time);
+#endif
         if (bi_is_local) {
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_SWALLOW)
           runner_iact_nonsym_bh_gas_repos(
@@ -518,6 +597,14 @@ void DOSELF1_SUBSET_BH(struct runner *r, struct cell *restrict ci,
     if (!bpart_is_active(bi, e)) error("Inactive particle in subset function!");
 #endif
 
+#if BH_DENSITY_AGN_RAYS
+    /* Draw the random numbers for this black hole's AGN feedback rays. */
+    double rand_theta_AGN[AGN_NR_RAYS];
+    double rand_phi_AGN[AGN_NR_RAYS];
+    draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
+                                rand_theta_AGN, rand_phi_AGN);
+#endif
+
     /* Loop over the parts in cj. */
     for (int pjd = 0; pjd < count_i; pjd++) {
 
@@ -545,7 +632,12 @@ void DOSELF1_SUBSET_BH(struct runner *r, struct cell *restrict ci,
       if (r2 < hig2) {
         IACT_BH_GAS(r2, dx, hi, pj->h, bi, pj, xpj, with_cosmology, cosmo,
                     e->gravity_properties, e->black_holes_properties,
-                    e->entropy_floor, ti_current, e->time);
+                    e->entropy_floor, ti_current,
+#if BH_DENSITY_AGN_RAYS
+                    e->time, rand_theta_AGN, rand_phi_AGN);
+#else
+                    e->time);
+#endif
 
         if (bi_is_local) {
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_SWALLOW)
@@ -934,3 +1026,5 @@ void DOSUB_SELF1_BH(struct runner *r, struct cell *ci, int gettimer) {
 
   TIMER_TOC(TIMER_DOSUB_SELF_BH);
 }
+
+#undef BH_DENSITY_AGN_RAYS
