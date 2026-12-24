@@ -26,6 +26,9 @@
 
 #include "feedback.h"
 #include "random.h"
+#if defined(FEEDBACK_EAGLE_THERMAL) || defined(FEEDBACK_EAGLE_KINETIC)
+#include "rays.h"
+#endif
 #include "runner_doiact_stars.h"
 
 #ifdef RT_NONE
@@ -41,25 +44,31 @@
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
 /**
- * @brief Draw the random numbers that set the directions of a star's SNII
- * feedback rays.
+ * @brief Draw random numbers and calculate the directions of a star's SNII
+ * feedback rays before looping over gas neighbours.
  *
  * @param si The #spart.
  * @param ti_current Current integer time value.
- * @param rand_theta_SNII (return) Random number in [0, 1[ for each ray's theta.
- * @param rand_phi_SNII (return) Random number in [0, 1[ for each ray's phi.
+ * @param fb_props The feedback properties.
+ * @param ray_directions (return) Unit direction of each ray.
  */
-__attribute__((always_inline)) INLINE static void draw_SNII_ray_random_numbers(
+__attribute__((always_inline)) INLINE static void draw_SNII_ray_directions(
     const struct spart *si, const integertime_t ti_current,
-    double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII],
-    double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII]) {
+    const struct feedback_props *fb_props,
+    double ray_directions[FEEDBACK_NR_RAYS_SNII][3]) {
 
+#if defined(FEEDBACK_EAGLE_THERMAL)
+  if (fb_props->feedback_model != SNII_isotropic_model) return;
+#endif
+#if defined(FEEDBACK_EAGLE_THERMAL) || defined(FEEDBACK_EAGLE_KINETIC)
   for (int i = 0; i < FEEDBACK_NR_RAYS_SNII; i++) {
-    rand_theta_SNII[i] = random_unit_interval_part_ID_and_index(
+    const double rand_theta = random_unit_interval_part_ID_and_index(
         si->id, i, ti_current, random_number_isotropic_SNII_feedback_ray_theta);
-    rand_phi_SNII[i] = random_unit_interval_part_ID_and_index(
+    const double rand_phi = random_unit_interval_part_ID_and_index(
         si->id, i, ti_current, random_number_isotropic_SNII_feedback_ray_phi);
+    ray_compute_direction(rand_theta, rand_phi, ray_directions[i]);
   }
+#endif
 }
 #endif
 
@@ -143,11 +152,9 @@ void DOSELF1_STARS(struct runner *r, const struct cell *c, const int offset,
                           (float)(si->x[2] - c->loc[2])};
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-    /* Draw the random numbers for the rays of this star */
-    double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-    double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-    draw_SNII_ray_random_numbers(si, ti_current, rand_theta_SNII,
-                                 rand_phi_SNII);
+    /* Calculate the ray directions for this star */
+    double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+    draw_SNII_ray_directions(si, ti_current, e->feedback_props, ray_directions);
 #endif
 
     /* Loop over the parts in cj. */
@@ -186,7 +193,7 @@ void DOSELF1_STARS(struct runner *r, const struct cell *c, const int offset,
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
         runner_iact_nonsym_feedback_density(r2, dx, hi, hj, si, pj, NULL, cosmo,
                                             e->feedback_props, ti_current,
-                                            rand_theta_SNII, rand_phi_SNII);
+                                            ray_directions);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_STARS_PREP1)
         runner_iact_nonsym_feedback_prep1(r2, dx, hi, hj, si, pj, NULL, cosmo,
                                           ti_current);
@@ -317,11 +324,9 @@ void DO_NONSYM_PAIR1_STARS_NAIVE(struct runner *r,
     if (depth_i < min_depth) continue;
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-    /* Draw the random numbers for the rays of this star */
-    double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-    double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-    draw_SNII_ray_random_numbers(si, ti_current, rand_theta_SNII,
-                                 rand_phi_SNII);
+    /* Calculate the ray directions for this star */
+    double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+    draw_SNII_ray_directions(si, ti_current, e->feedback_props, ray_directions);
 #endif
 
     /* Loop over the parts in cj. */
@@ -361,7 +366,7 @@ void DO_NONSYM_PAIR1_STARS_NAIVE(struct runner *r,
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
         runner_iact_nonsym_feedback_density(r2, dx, hi, hj, si, pj, NULL, cosmo,
                                             e->feedback_props, ti_current,
-                                            rand_theta_SNII, rand_phi_SNII);
+                                            ray_directions);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_STARS_PREP1)
         runner_iact_nonsym_feedback_prep1(r2, dx, hi, hj, si, pj, NULL, cosmo,
                                           ti_current);
@@ -525,11 +530,9 @@ void DO_SYM_PAIR1_STARS(struct runner *r, const struct cell *restrict ci,
       const float piz = spi->x[2] - (cj->loc[2] + shift[2]);
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-      /* Draw the random numbers for the rays of this star */
-      double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-      double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-      draw_SNII_ray_random_numbers(spi, ti_current, rand_theta_SNII,
-                                   rand_phi_SNII);
+      /* Calculate the ray directions for this star */
+      double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+      draw_SNII_ray_directions(spi, ti_current, e->feedback_props, ray_directions);
 #endif
 
       /* Loop over the parts in cj. */
@@ -601,7 +604,7 @@ void DO_SYM_PAIR1_STARS(struct runner *r, const struct cell *restrict ci,
           runner_iact_nonsym_feedback_density(r2, dx, hi, hj, spi, pj, NULL,
                                               cosmo, e->feedback_props,
                                               ti_current,
-                                              rand_theta_SNII, rand_phi_SNII);
+                                              ray_directions);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_STARS_PREP1)
           runner_iact_nonsym_feedback_prep1(r2, dx, hi, hj, spi, pj, NULL,
                                             cosmo, ti_current);
@@ -701,11 +704,9 @@ void DO_SYM_PAIR1_STARS(struct runner *r, const struct cell *restrict ci,
       const float pjz = spj->x[2] - cj->loc[2];
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-      /* Draw the random numbers for the rays of this star */
-      double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-      double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-      draw_SNII_ray_random_numbers(spj, ti_current, rand_theta_SNII,
-                                   rand_phi_SNII);
+      /* Calculate the ray directions for this star */
+      double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+      draw_SNII_ray_directions(spj, ti_current, e->feedback_props, ray_directions);
 #endif
 
       /* Loop over the parts in ci. */
@@ -777,7 +778,7 @@ void DO_SYM_PAIR1_STARS(struct runner *r, const struct cell *restrict ci,
           runner_iact_nonsym_feedback_density(r2, dx, hj, hi, spj, pi, NULL,
                                               cosmo, e->feedback_props,
                                               ti_current,
-                                              rand_theta_SNII, rand_phi_SNII);
+                                              ray_directions);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_STARS_PREP1)
           runner_iact_nonsym_feedback_prep1(r2, dx, hj, hi, spj, pi, NULL,
                                             cosmo, ti_current);
@@ -901,11 +902,9 @@ void DOPAIR1_SUBSET_STARS(struct runner *r, const struct cell *restrict ci,
                         piy * runner_shift[sid][1] + piz * runner_shift[sid][2];
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-      /* Draw the random numbers for the rays of this star */
-      double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-      double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-      draw_SNII_ray_random_numbers(spi, e->ti_current, rand_theta_SNII,
-                                   rand_phi_SNII);
+      /* Calculate the ray directions for this star */
+      double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+      draw_SNII_ray_directions(spi, e->ti_current, e->feedback_props, ray_directions);
 #endif
 
       /* Loop over the parts in cj. */
@@ -943,7 +942,7 @@ void DOPAIR1_SUBSET_STARS(struct runner *r, const struct cell *restrict ci,
           runner_iact_nonsym_feedback_density(r2, dx, hi, hj, spi, pj, NULL,
                                               cosmo, e->feedback_props,
                                               e->ti_current,
-                                              rand_theta_SNII, rand_phi_SNII);
+                                              ray_directions);
           runner_iact_nonsym_rt_injection_prep(r2, dx, hi, hj, spi, pj, cosmo,
                                                e->rt_props);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_FEEDBACK)
@@ -973,11 +972,9 @@ void DOPAIR1_SUBSET_STARS(struct runner *r, const struct cell *restrict ci,
                         piy * runner_shift[sid][1] + piz * runner_shift[sid][2];
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-      /* Draw the random numbers for the rays of this star */
-      double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-      double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-      draw_SNII_ray_random_numbers(spi, e->ti_current, rand_theta_SNII,
-                                   rand_phi_SNII);
+      /* Calculate the ray directions for this star */
+      double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+      draw_SNII_ray_directions(spi, e->ti_current, e->feedback_props, ray_directions);
 #endif
 
       /* Loop over the parts in cj. */
@@ -1015,7 +1012,7 @@ void DOPAIR1_SUBSET_STARS(struct runner *r, const struct cell *restrict ci,
           runner_iact_nonsym_feedback_density(r2, dx, hi, hj, spi, pj, NULL,
                                               cosmo, e->feedback_props,
                                               e->ti_current,
-                                              rand_theta_SNII, rand_phi_SNII);
+                                              ray_directions);
           runner_iact_nonsym_rt_injection_prep(r2, dx, hi, hj, spi, pj, cosmo,
                                                e->rt_props);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_FEEDBACK)
@@ -1084,11 +1081,9 @@ void DOPAIR1_SUBSET_STARS_NAIVE(struct runner *r,
 #endif
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-    /* Draw the random numbers for the rays of this star */
-    double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-    double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-    draw_SNII_ray_random_numbers(spi, e->ti_current, rand_theta_SNII,
-                                 rand_phi_SNII);
+    /* Calculate the ray directions for this star */
+    double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+    draw_SNII_ray_directions(spi, e->ti_current, e->feedback_props, ray_directions);
 #endif
 
     /* Loop over the parts in cj. */
@@ -1123,7 +1118,7 @@ void DOPAIR1_SUBSET_STARS_NAIVE(struct runner *r,
         runner_iact_nonsym_feedback_density(r2, dx, hi, hj, spi, pj, NULL,
                                             cosmo, e->feedback_props,
                                             e->ti_current,
-                                            rand_theta_SNII, rand_phi_SNII);
+                                            ray_directions);
         runner_iact_nonsym_rt_injection_prep(r2, dx, hi, hj, spi, pj, cosmo,
                                              e->rt_props);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_FEEDBACK)
@@ -1183,11 +1178,9 @@ void DOSELF1_SUBSET_STARS(struct runner *r, const struct cell *ci,
 #endif
 
 #if (FUNCTION_TASK_LOOP == TASK_LOOP_DENSITY)
-    /* Draw the random numbers for the rays of this star */
-    double rand_theta_SNII[FEEDBACK_NR_RAYS_SNII];
-    double rand_phi_SNII[FEEDBACK_NR_RAYS_SNII];
-    draw_SNII_ray_random_numbers(spi, e->ti_current, rand_theta_SNII,
-                                 rand_phi_SNII);
+    /* Calculate the ray directions for this star */
+    double ray_directions[FEEDBACK_NR_RAYS_SNII][3];
+    draw_SNII_ray_directions(spi, e->ti_current, e->feedback_props, ray_directions);
 #endif
 
     /* Loop over the parts in cj. */
@@ -1219,7 +1212,7 @@ void DOSELF1_SUBSET_STARS(struct runner *r, const struct cell *ci,
         runner_iact_nonsym_feedback_density(r2, dx, hi, pj->h, spi, pj, NULL,
                                             cosmo, e->feedback_props,
                                             e->ti_current,
-                                            rand_theta_SNII, rand_phi_SNII);
+                                            ray_directions);
         runner_iact_nonsym_rt_injection_prep(r2, dx, hi, pj->h, spi, pj, cosmo,
                                              e->rt_props);
 #elif (FUNCTION_TASK_LOOP == TASK_LOOP_FEEDBACK)

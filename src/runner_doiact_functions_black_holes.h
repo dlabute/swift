@@ -31,6 +31,7 @@
 #define BH_DENSITY_AGN_RAYS 1
 
 #include "random.h"
+#include "rays.h"
 
 #if defined(BLACK_HOLES_EAGLE)
 enum { AGN_NR_RAYS = eagle_blackhole_number_of_rays };
@@ -39,27 +40,27 @@ enum { AGN_NR_RAYS = spinjet_blackhole_number_of_rays };
 #endif
 
 /**
- * @brief Draw the random numbers that set the directions of a black hole's
- * isotropic AGN feedback rays.
+ * @brief Draw random numbers and calculate the directions of a black hole's
+ * isotropic AGN feedback rays before looping over gas neighbours.
  *
  * @param bi The #bpart.
  * @param ti_current Current integer time value.
  * @param bh_props The properties of the BH scheme.
- * @param rand_theta_AGN (return) Random number in [0, 1[ for each ray's theta.
- * @param rand_phi_AGN (return) Random number in [0, 1[ for each ray's phi.
+ * @param ray_directions (return) Unit direction of each ray.
  */
-__attribute__((always_inline)) INLINE static void draw_AGN_ray_random_numbers(
+__attribute__((always_inline)) INLINE static void draw_AGN_ray_directions(
     const struct bpart *bi, const integertime_t ti_current,
     const struct black_holes_props *bh_props,
-    double rand_theta_AGN[AGN_NR_RAYS], double rand_phi_AGN[AGN_NR_RAYS]) {
+    double ray_directions[AGN_NR_RAYS][3]) {
 
   if (bh_props->feedback_model != AGN_isotropic_model) return;
 
   for (int i = 0; i < AGN_NR_RAYS; i++) {
-    rand_theta_AGN[i] = random_unit_interval_part_ID_and_index(
+    const double rand_theta = random_unit_interval_part_ID_and_index(
         bi->id, i, ti_current, random_number_isotropic_AGN_feedback_ray_theta);
-    rand_phi_AGN[i] = random_unit_interval_part_ID_and_index(
+    const double rand_phi = random_unit_interval_part_ID_and_index(
         bi->id, i, ti_current, random_number_isotropic_AGN_feedback_ray_phi);
+    ray_compute_direction(rand_theta, rand_phi, ray_directions[i]);
   }
 }
 #else
@@ -116,11 +117,10 @@ void DOSELF1_BH(struct runner *r, struct cell *c, int timer) {
                             (float)(bi->x[2] - c->loc[2])};
 
 #if BH_DENSITY_AGN_RAYS
-      /* Draw the random numbers for this black hole's AGN feedback rays. */
-      double rand_theta_AGN[AGN_NR_RAYS];
-      double rand_phi_AGN[AGN_NR_RAYS];
-      draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
-                                  rand_theta_AGN, rand_phi_AGN);
+      /* Calculate the directions of this black hole's AGN feedback rays. */
+      double ray_directions[AGN_NR_RAYS][3];
+      draw_AGN_ray_directions(bi, ti_current, e->black_holes_properties,
+                              ray_directions);
 #endif
 
       /* Loop over the parts in cj. */
@@ -154,7 +154,7 @@ void DOSELF1_BH(struct runner *r, struct cell *c, int timer) {
                       e->gravity_properties, e->black_holes_properties,
                       e->entropy_floor, ti_current,
 #if BH_DENSITY_AGN_RAYS
-                      e->time, rand_theta_AGN, rand_phi_AGN);
+                      e->time, ray_directions);
 #else
                       e->time);
 #endif
@@ -299,11 +299,10 @@ void DO_NONSYM_PAIR1_BH_NAIVE(struct runner *r, struct cell *restrict ci,
                             (float)(bi->x[2] - (cj->loc[2] + shift[2]))};
 
 #if BH_DENSITY_AGN_RAYS
-      /* Draw the random numbers for this black hole's AGN feedback rays. */
-      double rand_theta_AGN[AGN_NR_RAYS];
-      double rand_phi_AGN[AGN_NR_RAYS];
-      draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
-                                  rand_theta_AGN, rand_phi_AGN);
+      /* Calculate the directions of this black hole's AGN feedback rays. */
+      double ray_directions[AGN_NR_RAYS][3];
+      draw_AGN_ray_directions(bi, ti_current, e->black_holes_properties,
+                              ray_directions);
 #endif
 
       /* Loop over the parts in cj. */
@@ -337,7 +336,7 @@ void DO_NONSYM_PAIR1_BH_NAIVE(struct runner *r, struct cell *restrict ci,
                       e->gravity_properties, e->black_holes_properties,
                       e->entropy_floor, ti_current,
 #if BH_DENSITY_AGN_RAYS
-                      e->time, rand_theta_AGN, rand_phi_AGN);
+                      e->time, ray_directions);
 #else
                       e->time);
 #endif
@@ -496,11 +495,10 @@ void DOPAIR1_SUBSET_BH_NAIVE(struct runner *r, struct cell *restrict ci,
 #endif
 
 #if BH_DENSITY_AGN_RAYS
-    /* Draw the random numbers for this black hole's AGN feedback rays. */
-    double rand_theta_AGN[AGN_NR_RAYS];
-    double rand_phi_AGN[AGN_NR_RAYS];
-    draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
-                                rand_theta_AGN, rand_phi_AGN);
+    /* Calculate the directions of this black hole's AGN feedback rays. */
+    double ray_directions[AGN_NR_RAYS][3];
+    draw_AGN_ray_directions(bi, ti_current, e->black_holes_properties,
+                            ray_directions);
 #endif
 
     /* Loop over the parts in cj. */
@@ -534,7 +532,7 @@ void DOPAIR1_SUBSET_BH_NAIVE(struct runner *r, struct cell *restrict ci,
                     e->gravity_properties, e->black_holes_properties,
                     e->entropy_floor, ti_current,
 #if BH_DENSITY_AGN_RAYS
-                    e->time, rand_theta_AGN, rand_phi_AGN);
+                    e->time, ray_directions);
 #else
                     e->time);
 #endif
@@ -598,11 +596,10 @@ void DOSELF1_SUBSET_BH(struct runner *r, struct cell *restrict ci,
 #endif
 
 #if BH_DENSITY_AGN_RAYS
-    /* Draw the random numbers for this black hole's AGN feedback rays. */
-    double rand_theta_AGN[AGN_NR_RAYS];
-    double rand_phi_AGN[AGN_NR_RAYS];
-    draw_AGN_ray_random_numbers(bi, ti_current, e->black_holes_properties,
-                                rand_theta_AGN, rand_phi_AGN);
+    /* Calculate the directions of this black hole's AGN feedback rays. */
+    double ray_directions[AGN_NR_RAYS][3];
+    draw_AGN_ray_directions(bi, ti_current, e->black_holes_properties,
+                            ray_directions);
 #endif
 
     /* Loop over the parts in cj. */
@@ -634,7 +631,7 @@ void DOSELF1_SUBSET_BH(struct runner *r, struct cell *restrict ci,
                     e->gravity_properties, e->black_holes_properties,
                     e->entropy_floor, ti_current,
 #if BH_DENSITY_AGN_RAYS
-                    e->time, rand_theta_AGN, rand_phi_AGN);
+                    e->time, ray_directions);
 #else
                     e->time);
 #endif
