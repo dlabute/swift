@@ -39,6 +39,19 @@
 __attribute__((always_inline, const)) INLINE static int row_major_id_periodic(
     const int i, const int j, const int k, const int N) {
 
+  /* For power-of-two mesh sizes, wrap coordinates by retaining the lowest
+   * bits instead of calculating integer remainders. */
+  if ((N & (N - 1)) == 0) {
+    const unsigned int mask = N - 1;
+
+    const int i_wrap = (unsigned int)i & mask;
+    const int j_wrap = (unsigned int)j & mask;
+    const int k_wrap = (unsigned int)k & mask;
+
+    return i_wrap * N * N + j_wrap * N + k_wrap;
+  }
+
+  /* For other mesh sizes, use the original periodic wrapping. */
   return (((i + N) % N) * N * N + ((j + N) % N) * N + ((k + N) % N));
 }
 
