@@ -66,7 +66,7 @@ struct scheduler {
   struct queue *queues;
 
   /* Total number of tasks. */
-  int nr_tasks, size, tasks_next;
+  int nr_tasks, size;
 
   /* Total number of waiting tasks. */
   int waiting;
