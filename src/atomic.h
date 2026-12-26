@@ -35,6 +35,8 @@
 #define atomic_and(v, i) __sync_fetch_and_and(v, i)
 #define atomic_inc(v) atomic_add(v, 1)
 #define atomic_dec(v) atomic_sub(v, 1)
+#define atomic_add_relaxed(v, i) __atomic_fetch_add(v, i, __ATOMIC_RELAXED)
+#define atomic_inc_relaxed(v) atomic_add_relaxed(v, 1)
 #define atomic_cas(v, o, n) __sync_val_compare_and_swap(v, o, n)
 #define atomic_swap(v, n) __sync_lock_test_and_set(v, n)
 

@@ -165,7 +165,7 @@ struct task *scheduler_addtask(struct scheduler *s, enum task_types type,
                                enum task_subtypes subtype, long long flags,
                                int implicit, struct cell *ci, struct cell *cj) {
   /* Get the next free task. */
-  const int ind = atomic_inc(&s->tasks_next);
+  const int ind = atomic_inc_relaxed(&s->nr_tasks);
 
   /* Overflow? */
   if (ind >= s->size)
@@ -199,10 +199,7 @@ struct task *scheduler_addtask(struct scheduler *s, enum task_types type,
   if (ci != NULL) cell_set_flag(ci, cell_flag_has_tasks);
   if (cj != NULL) cell_set_flag(cj, cell_flag_has_tasks);
 
-  /* Add an index for it. */
-  // lock_lock( &s->lock );
-  s->tasks_ind[atomic_inc(&s->nr_tasks)] = ind;
-  // lock_unlock_blind( &s->lock );
+  s->tasks_ind[ind] = ind;
 
   /* Return a pointer to the new task. */
   return t;
@@ -451,7 +448,6 @@ void scheduler_reset(struct scheduler *s, int size) {
   /* Reset the counters. */
   s->size = size;
   s->nr_tasks = 0;
-  s->tasks_next = 0;
   s->waiting = 0;
   s->nr_unlocks = 0;
   s->completed_unlock_writes = 0;
