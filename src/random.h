@@ -75,6 +75,111 @@ enum random_number_type {
   random_number_powerspectrum_split = 126247697LL,
 };
 
+/* Detect the AES instructions supported by the compiler target.
+ * SWIFT_DISABLE_AES selects the legacy random number generator. */
+#if defined(__x86_64__) && defined(__AES__) && !defined(SWIFT_DISABLE_AES)
+#define SWIFT_HAVE_AES
+#endif
+
+#if defined(SWIFT_HAVE_AES) && defined(__VAES__) && defined(__AVX2__)
+#define SWIFT_HAVE_VAES256
+#endif
+
+#if defined(SWIFT_HAVE_VAES256) && defined(__AVX512F__)
+#define SWIFT_HAVE_VAES512
+#endif
+
+#ifdef SWIFT_HAVE_VAES256
+#include <immintrin.h>
+#elif defined(SWIFT_HAVE_AES)
+#include <wmmintrin.h>
+#endif
+
+#ifdef SWIFT_HAVE_AES
+/**
+ * @brief Generate a random number with the AES-NI accelerated ARS-7 generator.
+ *
+ * ARS (Advanced Randomization System) is the counter-based generator described
+ * by Salmon et al., "Parallel Random Numbers: As Easy as 1, 2, 3" (SC11),
+ * doi:10.1145/2063384.2063405. Use seven rounds, as in Random123.
+ *
+ * The two particle IDs (or ID and index) fill the 128-bit counter. The
+ * simulation time, random number type, seed and entry-point identifier fill the
+ * 128-bit key. This avoids lossy arithmetic to combine the inputs and keeps
+ * the key fixed across neighbour indices for a given timestep and category.
+ *
+ * @param id The first particle ID.
+ * @param other The second particle ID or index (zero for a single ID).
+ * @param ti_current The time on the integer timeline.
+ * @param type The random number category (fits in 46 bits).
+ * @param domain The entry-point identifier: 0 for a single ID, 1 for two IDs,
+ *               and 2 for an ID and index.
+ * @return A double in [0, 1) with 48 random bits, as in the legacy generator.
+ */
+INLINE static double random_unit_interval_ars(
+    const uint64_t id, const uint64_t other, const integertime_t ti_current,
+    const enum random_number_type type, const uint64_t domain) {
+
+  /* Pack the category, entry-point identifier and configured short seed. */
+  const uint64_t key_hi =
+      ((uint64_t)(uint16_t)SWIFT_RANDOM_SEED_XOR << 48) |
+      (domain << 46) |
+      ((uint64_t)type & ((UINT64_C(1) << 46) - 1));
+
+  const __m128i increment = _mm_set_epi64x(
+      (int64_t)UINT64_C(0xbb67ae8584caa73b),
+      (int64_t)UINT64_C(0x9e3779b97f4a7c15));
+  __m128i key = _mm_set_epi64x((int64_t)key_hi, (int64_t)ti_current);
+  const __m128i counter = _mm_set_epi64x((int64_t)other, (int64_t)id);
+  __m128i state = _mm_xor_si128(counter, key);
+
+  /* Six full AES rounds followed by the final AES round (ARS-7). */
+  for (int round = 1; round < 7; ++round) {
+    key = _mm_add_epi64(key, increment);
+    state = _mm_aesenc_si128(state, key);
+  }
+  key = _mm_add_epi64(key, increment);
+  state = _mm_aesenclast_si128(state, key);
+
+  /* Convert the upper 48 bits of the low word without rounding to 1. */
+  const uint64_t bits = (uint64_t)_mm_cvtsi128_si64(state);
+  return (double)(bits >> 16) * 0x1p-48;
+}
+
+/**
+ * @brief Return a reproducible pseudo-random number for one particle.
+ */
+INLINE static double random_unit_interval(int64_t id,
+                                          const integertime_t ti_current,
+                                          const enum random_number_type type) {
+
+  return random_unit_interval_ars((uint64_t)id, 0, ti_current, type, 0);
+}
+
+/**
+ * @brief Return a reproducible pseudo-random number for a pair of particles.
+ */
+INLINE static double random_unit_interval_two_IDs(
+    const int64_t id_star, const int64_t id_gas, const integertime_t ti_current,
+    const enum random_number_type type) {
+
+  return random_unit_interval_ars((uint64_t)id_star, (uint64_t)id_gas,
+                                  ti_current, type, 1);
+}
+
+/**
+ * @brief Return a reproducible pseudo-random number for a particle and index.
+ */
+INLINE static double random_unit_interval_part_ID_and_index(
+    const int64_t id, const int index, const integertime_t ti_current,
+    const enum random_number_type type) {
+
+  return random_unit_interval_ars((uint64_t)id, (uint64_t)(int64_t)index,
+                                  ti_current, type, 2);
+}
+
+#else /* Legacy random number generator */
+
 #ifndef __APPLE__
 
 #include <errno.h>
@@ -248,6 +353,106 @@ INLINE static double random_unit_interval_part_ID_and_index(
   const long long index_3_one = index_3 + 1LL;
 
   return random_unit_interval_two_IDs(id, index_3_one, ti_current, type);
+}
+
+#endif /* SWIFT_HAVE_AES */
+
+/**
+ * @brief Generate a batch of reproducible random numbers for one particle
+ *        to potentially leverage vectorized hardware acceleratrion.
+ *
+ * Each result is identical to random_unit_interval_part_ID_and_index()
+ * with the corresponding index. The particle ID, integer time and random
+ * number category are shared by the whole batch. The index array may
+ * contain arbitrary signed indices.
+ *
+ * @param id The particle ID.
+ * @param indices Array of indices, with at least count elements.
+ * @param ti_current The current integer time.
+ * @param type The random number category.
+ * @param count Number of random numbers to generate.
+ * @param values Output array, with at least count elements.
+ */
+INLINE static void random_unit_interval_part_ID_and_index_batch(
+    const int64_t id, const int *indices, const integertime_t ti_current,
+    const enum random_number_type type, const size_t count, double *values) {
+
+  size_t i = 0;  /* Accumulates the number of random numbers generated. */
+
+#ifdef SWIFT_HAVE_VAES512
+  /* Generate four random numbers at a time using 512-bit vector AES. */
+  {
+    const int64_t key_hi = (int64_t)(((uint64_t)(uint16_t)SWIFT_RANDOM_SEED_XOR << 48) |
+        (UINT64_C(2) << 46) | ((uint64_t)type & ((UINT64_C(1) << 46) - 1)));
+    const int64_t increment_hi = (int64_t)UINT64_C(0xbb67ae8584caa73b);
+    const int64_t increment_lo = (int64_t)UINT64_C(0x9e3779b97f4a7c15);
+
+    const __m512i key512 = _mm512_set_epi64(key_hi, ti_current, key_hi, ti_current,
+                                           key_hi, ti_current, key_hi, ti_current);
+    const __m512i increment512 = _mm512_set_epi64(increment_hi, increment_lo,
+        increment_hi, increment_lo, increment_hi, increment_lo, increment_hi, increment_lo);
+    const __m512i order = _mm512_set_epi64(6, 4, 2, 0, 6, 4, 2, 0);
+
+    for (; count - i >= 4; i += 4) {
+      const __m512i counter = _mm512_set_epi64(
+          (int64_t)indices[i + 3], id, (int64_t)indices[i + 2], id,
+          (int64_t)indices[i + 1], id, (int64_t)indices[i], id);
+      __m512i key = key512;
+      __m512i state = _mm512_xor_si512(counter, key);
+
+      for (int round = 1; round < 7; ++round) {
+        key = _mm512_add_epi64(key, increment512);
+        state = _mm512_aesenc_epi128(state, key);
+      }
+
+      key = _mm512_add_epi64(key, increment512);
+      state = _mm512_aesenclast_epi128(state, key);
+
+      /* Convert the four AES results to doubles in [0, 1). */
+      const __m256i words = _mm512_castsi512_si256(_mm512_permutexvar_epi64(order, state));
+      const __m256i fraction = _mm256_slli_epi64(_mm256_srli_epi64(words, 16), 4);
+      const __m256i binary = _mm256_or_si256(fraction, _mm256_set1_epi64x(INT64_C(0x3ff0000000000000)));
+      _mm256_storeu_pd(values + i, _mm256_sub_pd(_mm256_castsi256_pd(binary), _mm256_set1_pd(1.)));
+    }
+  }
+#endif /* SWIFT_HAVE_VAES512 */
+
+#ifdef SWIFT_HAVE_VAES256
+  /* Generate two random numbers at a time using 256-bit vector AES. */
+  {
+    const int64_t key_hi = (int64_t)(((uint64_t)(uint16_t)SWIFT_RANDOM_SEED_XOR << 48) |
+        (UINT64_C(2) << 46) | ((uint64_t)type & ((UINT64_C(1) << 46) - 1)));
+    const int64_t increment_hi = (int64_t)UINT64_C(0xbb67ae8584caa73b);
+    const int64_t increment_lo = (int64_t)UINT64_C(0x9e3779b97f4a7c15);
+
+    const __m256i key256 = _mm256_set_epi64x(key_hi, ti_current, key_hi, ti_current);
+    const __m256i increment256 = _mm256_set_epi64x(increment_hi, increment_lo, increment_hi, increment_lo);
+
+    for (; count - i >= 2; i += 2) {
+      const __m256i counter = _mm256_set_epi64x((int64_t)indices[i + 1], id, (int64_t)indices[i], id);
+      __m256i key = key256;
+      __m256i state = _mm256_xor_si256(counter, key);
+
+      for (int round = 1; round < 7; ++round) {
+        key = _mm256_add_epi64(key, increment256);
+        state = _mm256_aesenc_epi128(state, key);
+      }
+
+      key = _mm256_add_epi64(key, increment256);
+      state = _mm256_aesenclast_epi128(state, key);
+
+      /* Convert the two AES results to doubles in [0, 1). */
+      const __m128i words = _mm256_castsi256_si128(_mm256_permute4x64_epi64(state, _MM_SHUFFLE(2, 0, 2, 0)));
+      const __m128i fraction = _mm_slli_epi64(_mm_srli_epi64(words, 16), 4);
+      const __m128i binary = _mm_or_si128(fraction, _mm_set1_epi64x(INT64_C(0x3ff0000000000000)));
+      _mm_storeu_pd(values + i, _mm_sub_pd(_mm_castsi128_pd(binary), _mm_set1_pd(1.)));
+    }
+  }
+#endif /* SWIFT_HAVE_VAES256 */
+
+  /* Generate any remaining random numbers individually, not processed by the hardware. */
+  for (; i < count; ++i)
+    values[i] = random_unit_interval_part_ID_and_index(id, indices[i], ti_current, type);
 }
 
 /**

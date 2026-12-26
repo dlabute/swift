@@ -67,8 +67,18 @@ __attribute__((always_inline)) inline void memswap(void *restrict void_a,
                                                    void *restrict void_b,
                                                    size_t bytes) {
   int8_t *restrict a = (int8_t *)void_a, *restrict b = (int8_t *)void_b;
-#if defined(__AVX512F__) && defined(__INTEL_COMPILER)
-  swap_loop(__m512i, a, b, bytes);
+
+#ifdef __AVX512F__
+  /* Swap 64 bytes at a time using unaligned loads and stores,
+   * since SWIFT structures are only guaranteed 32-byte alignment. */
+  while (bytes >= sizeof(__m512i)) {
+    const __m512i temp = _mm512_loadu_si512(a);
+    _mm512_storeu_si512(a, _mm512_loadu_si512(b));
+    _mm512_storeu_si512(b, temp);
+    a += sizeof(__m512i);
+    b += sizeof(__m512i);
+    bytes -= sizeof(__m512i);
+  }
 #endif
 #ifdef __AVX__
   swap_loop(__m256i, a, b, bytes);
