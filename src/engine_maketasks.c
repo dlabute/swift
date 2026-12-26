@@ -2374,11 +2374,17 @@ void engine_link_gravity_tasks_mapper(void *map_data, int num_elements,
 
     if (t->type == task_type_none) continue;
 
+    const enum task_types t_type = t->type;
+    const enum task_subtypes t_subtype = t->subtype;
+
+    /* Skip tasks that are not linked here. */
+    if (t_type != task_type_grav_mm && t_subtype != task_subtype_grav &&
+        t_subtype != task_subtype_external_grav)
+      continue;
+
     /* Get the cells we act on */
     struct cell *restrict ci = t->ci;
     struct cell *restrict cj = t->cj;
-    const enum task_types t_type = t->type;
-    const enum task_subtypes t_subtype = t->subtype;
 
     /* Pointers to the parent cells for tasks going up and down the tree
      * In the case where we are at the super-level we don't
