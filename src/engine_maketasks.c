@@ -4024,6 +4024,10 @@ void engine_maketasks(struct engine *e) {
   /* Split the tasks. */
   scheduler_splittasks(sched, /*fof_tasks=*/0, e->verbose);
 
+  /* All the tasks that engine_link_gravity_tasks_mapper() links now exist.
+   * Tasks added after this point do not need to be checked by it. */
+  const int nr_tasks_after_split = sched->nr_tasks;
+
   if (e->verbose)
     message("Splitting tasks took %.3f %s.",
             clocks_from_ticks(getticks() - tic2), clocks_getunit());
@@ -4112,7 +4116,7 @@ void engine_maketasks(struct engine *e) {
       (engine_policy_self_gravity | engine_policy_external_gravity)) {
 
     threadpool_map(&e->threadpool, engine_link_gravity_tasks_mapper,
-                   e->sched.tasks, e->sched.nr_tasks, sizeof(struct task),
+                   e->sched.tasks, nr_tasks_after_split, sizeof(struct task),
                    threadpool_auto_chunk_size, e);
   }
 
