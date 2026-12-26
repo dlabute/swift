@@ -107,10 +107,15 @@ __attribute__((const)) static INLINE integertime_t
 get_integer_time_begin(const integertime_t ti_current, const timebin_t bin) {
 
   const integertime_t dti = get_integer_timestep(bin);
-  if (dti == 0)
-    return 0;
-  else
-    return dti * ((ti_current - 1) / dti);
+
+  /* Preserve the original behaviour at the beginning of the simulation
+   * and for zero-length timesteps. */
+  if (dti == 0 || ti_current <= 0) return 0;
+
+  /* Round down to a multiple of dti by clearing the lowest bits.
+   * Subtract one to select the previous boundary when ti_current
+   * is already an exact multiple of dti. */
+  return (ti_current - 1) & ~(dti - 1);
 }
 
 /**
@@ -126,15 +131,11 @@ __attribute__((const)) static INLINE integertime_t
 get_integer_time_end(const integertime_t ti_current, const timebin_t bin) {
 
   const integertime_t dti = get_integer_timestep(bin);
-  if (dti == 0)
-    return 0;
-  else {
-    const integertime_t mod = ti_current % dti;
-    if (mod == 0)
-      return ti_current;
-    else
-      return ti_current - mod + dti;
-  }
+  if (dti == 0) return 0;
+
+  /* Round up to a multiple of dti by adding dti - 1 before clearing the
+  * lowest bits. Times already on a timestep boundary remain unchanged. */
+  return (ti_current + dti - 1) & ~(dti - 1);
 }
 
 /**
