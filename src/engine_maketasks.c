@@ -2372,13 +2372,17 @@ void engine_link_gravity_tasks_mapper(void *map_data, int num_elements,
     /* Get a pointer to the task. */
     struct task *t = &tasks[k];
 
-    if (t->type == task_type_none) continue;
+    const enum task_types t_type = t->type;
+    const enum task_subtypes t_subtype = t->subtype;
+
+    /* Skip tasks that are not linked here. */
+    if (t_type != task_type_grav_mm && t_subtype != task_subtype_grav &&
+        t_subtype != task_subtype_external_grav)
+      continue;
 
     /* Get the cells we act on */
     struct cell *restrict ci = t->ci;
     struct cell *restrict cj = t->cj;
-    const enum task_types t_type = t->type;
-    const enum task_subtypes t_subtype = t->subtype;
 
     /* Pointers to the parent cells for tasks going up and down the tree
      * In the case where we are at the super-level we don't
@@ -2451,56 +2455,6 @@ void engine_link_gravity_tasks_mapper(void *map_data, int num_elements,
           scheduler_addunlock(sched, t, cj_parent->grav.down_in);
         }
       }
-    }
-
-    /* Otherwise, sub-self interaction? */
-    else if (t_type == task_type_self && t_subtype == task_subtype_grav) {
-
-#ifdef SWIFT_DEBUG_CHECKS
-      if (ci_nodeID != nodeID) error("Non-local sub-self task");
-#endif
-      /* drift ---+-> gravity --> grav_down */
-      /* init  --/    */
-      scheduler_addunlock(sched, ci_parent->grav.drift_out, t);
-      scheduler_addunlock(sched, ci_parent->grav.init_out, t);
-      scheduler_addunlock(sched, t, ci_parent->grav.down_in);
-    }
-
-    /* Sub-self-interaction for external gravity ? */
-    else if (t_type == task_type_self &&
-             t_subtype == task_subtype_external_grav) {
-
-#ifdef SWIFT_DEBUG_CHECKS
-      if (ci_nodeID != nodeID) error("Non-local sub-self task");
-#endif
-
-      /* drift -----> gravity --> end_force */
-      scheduler_addunlock(sched, ci->grav.super->grav.drift, t);
-      scheduler_addunlock(sched, t, ci->grav.super->grav.end_force);
-    }
-
-    /* Otherwise, sub-pair interaction? */
-    else if (t_type == task_type_pair && t_subtype == task_subtype_grav) {
-
-      if (ci_nodeID == nodeID) {
-
-        /* drift ---+-> gravity --> grav_down */
-        /* init  --/    */
-        scheduler_addunlock(sched, ci_parent->grav.drift_out, t);
-        scheduler_addunlock(sched, ci_parent->grav.init_out, t);
-        scheduler_addunlock(sched, t, ci_parent->grav.down_in);
-      }
-      if (cj_nodeID == nodeID) {
-
-        /* drift ---+-> gravity --> grav_down */
-        /* init  --/    */
-        if (ci_parent != cj_parent) { /* Avoid double unlock */
-          scheduler_addunlock(sched, cj_parent->grav.drift_out, t);
-          scheduler_addunlock(sched, cj_parent->grav.init_out, t);
-          scheduler_addunlock(sched, t, cj_parent->grav.down_in);
-        }
-      }
-
     }
 
     /* Otherwise M-M interaction? */
@@ -4068,6 +4022,10 @@ void engine_maketasks(struct engine *e) {
   /* Split the tasks. */
   scheduler_splittasks(sched, /*fof_tasks=*/0, e->verbose);
 
+  /* All the tasks that engine_link_gravity_tasks_mapper() links now exist.
+   * Tasks added after this point do not need to be checked by it. */
+  const int nr_tasks_after_split = sched->nr_tasks;
+
   if (e->verbose)
     message("Splitting tasks took %.3f %s.",
             clocks_from_ticks(getticks() - tic2), clocks_getunit());
@@ -4156,7 +4114,7 @@ void engine_maketasks(struct engine *e) {
       (engine_policy_self_gravity | engine_policy_external_gravity)) {
 
     threadpool_map(&e->threadpool, engine_link_gravity_tasks_mapper,
-                   e->sched.tasks, e->sched.nr_tasks, sizeof(struct task),
+                   e->sched.tasks, nr_tasks_after_split, sizeof(struct task),
                    threadpool_auto_chunk_size, e);
   }
 
