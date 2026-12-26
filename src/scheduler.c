@@ -482,8 +482,10 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
     float cost = 0.f;
     t->weight = 0.f;
 
+    /* Use the longest downstream dependency path rather than summing all
+     * branches, which can count shared downstream tasks multiple times. */
     for (int j = 0; j < t->nr_unlock_tasks; j++)
-      t->weight += t->unlock_tasks[j]->weight;
+      t->weight = fmaxf(t->weight, t->unlock_tasks[j]->weight);
 
     const float count_i = (t->ci != NULL) ? t->ci->hydro.count : 0.f;
     const float count_j = (t->cj != NULL) ? t->cj->hydro.count : 0.f;
