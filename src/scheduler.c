@@ -655,6 +655,10 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
         if (t->ci == t->ci->hydro.super) cost = wscale * bcount_i;
         break;
       case task_type_bh_swallow_ghost2:
+        /* Ghost2 is an implicit dependency task, so zero cost. */
+        break;
+      case task_type_bh_swallow_ghost3:
+        /* Ghost3 performs the actual black hole swallow ghost computation. */
         if (t->ci == t->ci->hydro.super) cost = wscale * bcount_i;
         break;
       case task_type_sink_density_ghost:
