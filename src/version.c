@@ -208,7 +208,9 @@ const char *package_description(void) {
  */
 const char *compiler_name(void) {
   static char compiler[256] = {0};
-#if defined(__INTEL_COMPILER)
+#if defined(__INTEL_LLVM_COMPILER)
+  sprintf(compiler, "Intel oneAPI (ICX)");
+#elif defined(__INTEL_COMPILER)
   sprintf(compiler, "ICC");
 #elif defined(__clang__)
   sprintf(compiler, "LLVM/Clang");
@@ -228,7 +230,12 @@ const char *compiler_name(void) {
  */
 const char *compiler_version(void) {
   static char version[256] = {0};
-#if defined(__INTEL_COMPILER)
+#if defined(__INTEL_LLVM_COMPILER)
+  const int major = __INTEL_LLVM_COMPILER / 10000;
+  const int minor = (__INTEL_LLVM_COMPILER % 10000) / 100;
+  const int patch = __INTEL_LLVM_COMPILER % 100;
+  sprintf(version, "%i.%i.%i", major, minor, patch);
+#elif defined(__INTEL_COMPILER)
   const int major = __INTEL_COMPILER / 100;
   const int minor = __INTEL_COMPILER - major * 100;
   sprintf(version, "%i.%i.%i", major, minor, __INTEL_COMPILER_BUILD_DATE);
