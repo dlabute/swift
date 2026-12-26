@@ -2372,8 +2372,6 @@ void engine_link_gravity_tasks_mapper(void *map_data, int num_elements,
     /* Get a pointer to the task. */
     struct task *t = &tasks[k];
 
-    if (t->type == task_type_none) continue;
-
     const enum task_types t_type = t->type;
     const enum task_subtypes t_subtype = t->subtype;
 
