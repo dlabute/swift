@@ -168,7 +168,7 @@ static INLINE void runner_dopair_grav_mm_symmetric(struct runner *r,
   if (ci->grav.multipole->pot.ti_init != e->ti_current)
     error("ci->grav tensor not initialised.");
 
-  if (ci->grav.multipole->pot.ti_init != e->ti_current)
+  if (cj->grav.multipole->pot.ti_init != e->ti_current)
     error("cj->grav tensor not initialised.");
 
   if (ci->grav.ti_old_multipole != e->ti_current)
