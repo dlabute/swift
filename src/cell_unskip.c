@@ -1411,7 +1411,7 @@ void cell_grav_unskip_list_free(struct cell_grav_unskip_list *list) {
  */
 void cell_grav_unskip_list_reserve(struct space *s) {
 
-  struct cell_grav_unskip_list *list = s->grav_unskip_flagged;
+  struct cell_grav_unskip_list *list = space_grav_unskip_flagged;
 
 #ifdef SWIFT_DEBUG_CHECKS
   if (list->count != 0)
@@ -1489,7 +1489,7 @@ static void cell_clear_grav_unskip_flags_mapper(void *map_data,
  */
 void cell_clear_grav_unskip_flags(struct space *s, struct threadpool *tp) {
 
-  struct cell_grav_unskip_list *list = s->grav_unskip_flagged;
+  struct cell_grav_unskip_list *list = space_grav_unskip_flagged;
   const long long count = list->count;
   if (count == 0) return;
 
@@ -1553,7 +1553,7 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
 
     /* Flag the cell has having been treated */
     cell_set_grav_unskip_flag(ci, cell_flag_unskip_self_grav_processed,
-                              sp->grav_unskip_flagged);
+                              space_grav_unskip_flagged);
 
     /* And also return that information */
     return 1;
@@ -1594,9 +1594,9 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
       if (cell_is_active_gravity(ci, e) || cell_is_active_gravity(cj, e)) {
 
         cell_set_grav_unskip_flag(ci, cell_flag_unskip_pair_grav_processed,
-                                  sp->grav_unskip_flagged);
+                                  space_grav_unskip_flagged);
         cell_set_grav_unskip_flag(cj, cell_flag_unskip_pair_grav_processed,
-                                  sp->grav_unskip_flagged);
+                                  space_grav_unskip_flagged);
 
         if (ci->nodeID == nodeID) cell_activate_drift_gpart(ci, s);
         if (cj->nodeID == nodeID) cell_activate_drift_gpart(cj, s);
@@ -1641,7 +1641,7 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
           /* Flag the cells as being fully processed. */
           if (cell_done) {
             cell_set_grav_unskip_flag(ci, cell_flag_unskip_pair_grav_processed,
-                                      sp->grav_unskip_flagged);
+                                      space_grav_unskip_flagged);
           }
 
           return cell_done;
@@ -1663,7 +1663,7 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
           /* Flag the cells as being fully processed. */
           if (cell_done) {
             cell_set_grav_unskip_flag(cj, cell_flag_unskip_pair_grav_processed,
-                                      sp->grav_unskip_flagged);
+                                      space_grav_unskip_flagged);
           }
 
           return cell_done;
@@ -1694,7 +1694,7 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
           /* Flag the cells as being fully processed. */
           if (cell_done) {
             cell_set_grav_unskip_flag(cj, cell_flag_unskip_pair_grav_processed,
-                                      sp->grav_unskip_flagged);
+                                      space_grav_unskip_flagged);
           }
 
           return cell_done;
@@ -1716,7 +1716,7 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
           /* Flag the cells as being done. */
           if (cell_done) {
             cell_set_grav_unskip_flag(ci, cell_flag_unskip_pair_grav_processed,
-                                      sp->grav_unskip_flagged);
+                                      space_grav_unskip_flagged);
           }
 
           return cell_done;

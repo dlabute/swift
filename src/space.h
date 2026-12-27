@@ -87,6 +87,7 @@ extern int space_subsize_self_interactions;
 extern int space_subsize_pair_grav;
 extern int space_subsize_self_grav;
 extern double space_subsize_self_grav_min_density;
+extern struct cell_grav_unskip_list *space_grav_unskip_flagged;
 extern int space_recurse_size_self_hydro;
 extern int space_recurse_size_pair_hydro;
 extern int space_recurse_size_self_stars_gas;
@@ -354,9 +355,6 @@ struct space {
 
   /*! Structure dealing with the computation of a unique ID */
   struct unique_id unique_id;
-
-  /*! The cells with a gravity unskip flag to clear at the end of the unskip */
-  struct cell_grav_unskip_list *grav_unskip_flagged;
 
   /*! Have the top-level cells' time-steps been updated? */
   char *cells_top_updated;
