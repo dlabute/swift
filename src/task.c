@@ -126,6 +126,8 @@ const char *taskID_names[task_type_count] = {
     "rt_advance_cell_time",
     "rt_sorts",
     "rt_collect_times",
+    "extra_ghost_in",
+    "extra_ghost_out",
 };
 
 /* Sub-task type names. */

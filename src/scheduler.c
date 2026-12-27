@@ -647,7 +647,7 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
         /* if (t->ci == t->ci->hydro.super) */ cost = wscale * count_i;
         break;
       case task_type_extra_ghost:
-        if (t->ci == t->ci->hydro.super) cost = wscale * count_i;
+        cost = wscale * count_i;
         break;
       case task_type_stars_ghost:
         /* Same isse as for task_type_ghost */

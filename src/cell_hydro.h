@@ -82,7 +82,17 @@ struct cell_hydro {
     /*! The hydro ghost task related to kinetic feedback */
     struct task *prep1_ghost;
 
-    /*! The extra ghost task for complex hydro schemes */
+    /*! Dependency implicit task for the extra ghost
+     * (in->extra_ghost->out). Only set on the hydro super-cell. */
+    struct task *extra_ghost_in;
+
+    /*! Dependency implicit task for the extra ghost
+     * (in->extra_ghost->out). Only set on the hydro super-cell. */
+    struct task *extra_ghost_out;
+
+    /*! The extra ghost task for complex hydro schemes. Like the ghost, it
+     * is split over the sub-cells of the super-cell: this is set on each
+     * (sub-)cell that holds one piece of the work. */
     struct task *extra_ghost;
 
     /*! The task to end the force calculation */

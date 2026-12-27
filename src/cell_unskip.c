@@ -207,6 +207,56 @@ void cell_activate_hydro_ghosts(struct cell *c, struct scheduler *s,
 }
 
 /**
+ * @brief Recursively activate the pieces of the hydro extra ghost in a cell
+ * hierarchy.
+ *
+ * Mirrors cell_recursively_activate_hydro_ghosts(): the extra ghost is split
+ * over sub-cells exactly like the ghost (see engine_add_extra_ghosts()), and
+ * only the pieces in active sub-cells are switched on.
+ *
+ * @param c The #cell.
+ * @param s The #scheduler.
+ * @param e The #engine.
+ */
+void cell_recursively_activate_hydro_extra_ghosts(struct cell *c,
+                                                  struct scheduler *s,
+                                                  const struct engine *e) {
+  /* Early abort? */
+  if ((c->hydro.count == 0) || !cell_is_active_hydro(c, e)) return;
+
+  /* Is the piece of the extra ghost at this level? */
+  if (c->hydro.extra_ghost != NULL) {
+    scheduler_activate(s, c->hydro.extra_ghost);
+  } else {
+
+#ifdef SWIFT_DEBUG_CHECKS
+    if (!c->split)
+      error("Reached the leaf level without finding a hydro extra ghost!");
+#endif
+
+    /* Keep recursing */
+    for (int k = 0; k < 8; k++)
+      if (c->progeny[k] != NULL)
+        cell_recursively_activate_hydro_extra_ghosts(c->progeny[k], s, e);
+  }
+}
+
+/**
+ * @brief Activate the hydro extra ghost (its implicit in/out tasks and the
+ * pieces in between) in a cell hierarchy.
+ *
+ * @param c The hydro super-cell.
+ * @param s The #scheduler.
+ * @param e The #engine.
+ */
+void cell_activate_hydro_extra_ghosts(struct cell *c, struct scheduler *s,
+                                      const struct engine *e) {
+  scheduler_activate(s, c->hydro.extra_ghost_in);
+  scheduler_activate(s, c->hydro.extra_ghost_out);
+  cell_recursively_activate_hydro_extra_ghosts(c, s, e);
+}
+
+/**
  * @brief Recursively activate the stars ghosts (and implicit links) in a cell
  * hierarchy.
  *
@@ -1938,8 +1988,10 @@ int cell_unskip_hydro_tasks(struct cell *c, struct scheduler *s) {
     for (struct link *l = c->hydro.limiter; l != NULL; l = l->next)
       scheduler_activate(s, l->t);
 
-    if (c->hydro.extra_ghost != NULL)
-      scheduler_activate(s, c->hydro.extra_ghost);
+    /* The extra ghost's in/out tasks live on the super-cell; this switches
+     * them on together with the pieces in the active sub-cells. */
+    if (c->hydro.extra_ghost_in != NULL)
+      cell_activate_hydro_extra_ghosts(c, s, e);
     if (c->hydro.ghost_in != NULL) cell_activate_hydro_ghosts(c, s, e);
     if (c->kick1 != NULL) scheduler_activate(s, c->kick1);
     if (c->kick2 != NULL) scheduler_activate(s, c->kick2);
