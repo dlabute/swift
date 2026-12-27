@@ -988,7 +988,7 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
                    t->subtype == task_subtype_part_prep1) {
 
           /* Room for every particle; the sender usually sends far fewer. */
-          size = cell_packed_parts_message_size(t->ci->hydro.count);
+          count = size = cell_packed_parts_message_size(t->ci->hydro.count);
           buff = t->buff = malloc(size);
           if (buff == NULL)
             error("Failed to allocate a packed gas particle recv buffer.");
@@ -1109,8 +1109,8 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
               malloc(cell_packed_parts_message_size(t->ci->hydro.count));
           if (buff == NULL)
             error("Failed to allocate a packed gas particle send buffer.");
-          size = cell_pack_changed_parts(t->ci, t->subtype, s->space->e,
-                                         (char *)buff);
+          count = size = cell_pack_changed_parts(t->ci, t->subtype,
+                                                 s->space->e, (char *)buff);
 
         } else if (t->subtype == task_subtype_limiter) {
 
