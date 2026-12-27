@@ -1615,8 +1615,10 @@ void DOSUB_SELF1_STARS(struct runner *r, struct cell *c, const int offset,
       !cell_is_active_stars(c, r->e))
     return;
 
-  /* We reached a leaf OR a cell small enough to process quickly */
-  if (!c->split || c->stars.count < space_recurse_size_self_stars) {
+  /* We reached a leaf OR a cell with few enough star-gas interactions */
+  if (!c->split ||
+      (long long)c->stars.count * c->hydro.count <
+          space_recurse_size_self_stars_gas) {
 
     /* We interact all particles in that cell:
        - No limit on the smallest h
