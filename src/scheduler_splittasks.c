@@ -100,9 +100,16 @@ static void scheduler_splittask_hydro(struct task *t, struct scheduler *s) {
 
       /* Is this cell even split and the task does not violate h ? */
       if (cell_can_split_self_hydro_task(ci)) {
+        /* Number of possible interactions in this cell */
+        const long long gas_gas_interactions =
+            (long long)ci->hydro.count * ci->hydro.count;
+        const long long star_gas_interactions =
+            (long long)ci->stars.count * ci->hydro.count;
+
         /* Make a sub? */
-        if (scheduler_dosub && (ci->hydro.count < space_subsize_self_hydro) &&
-            (ci->stars.count < space_subsize_self_stars)) {
+        if (scheduler_dosub &&
+            (gas_gas_interactions < space_subsize_self_interactions) &&
+            (star_gas_interactions < space_subsize_self_interactions)) {
 
           /* Nothing to do here */
 
@@ -572,9 +579,8 @@ void scheduler_splittasks(struct scheduler *s, const int fof_tasks,
                           const int verbose) {
 
   if (verbose) {
-    message("space_subsize_self_hydro= %d", space_subsize_self_hydro);
     message("space_subsize_pair_hydro= %d", space_subsize_pair_hydro);
-    message("space_subsize_self_stars= %d", space_subsize_self_stars);
+    message("space_subsize_self_interactions= %d", space_subsize_self_interactions);
     message("space_subsize_pair_stars= %d", space_subsize_pair_stars);
     message("space_subsize_self_grav= %d", space_subsize_self_grav);
     message("space_subsize_pair_grav= %d", space_subsize_pair_grav);

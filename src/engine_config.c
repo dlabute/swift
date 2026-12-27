@@ -937,12 +937,10 @@ void engine_config(int restart, int fof, struct engine *e,
                                              space_maxsize);
     space_subsize_pair_hydro = parser_get_opt_param_int(
         params, "Scheduler:cell_sub_size_pair_hydro", space_subsize_pair_hydro);
-    space_subsize_self_hydro = parser_get_opt_param_int(
-        params, "Scheduler:cell_sub_size_self_hydro", space_subsize_self_hydro);
     space_subsize_pair_stars = parser_get_opt_param_int(
         params, "Scheduler:cell_sub_size_pair_stars", space_subsize_pair_stars);
-    space_subsize_self_stars = parser_get_opt_param_int(
-        params, "Scheduler:cell_sub_size_self_stars", space_subsize_self_stars);
+    space_subsize_self_interactions = parser_get_opt_param_int(
+        params, "Scheduler:cell_sub_size_self_interactions", space_subsize_self_interactions);
     space_subsize_pair_grav = parser_get_opt_param_int(
         params, "Scheduler:cell_sub_size_pair_grav", space_subsize_pair_grav);
     space_subsize_self_grav = parser_get_opt_param_int(

@@ -1548,11 +1548,10 @@ and the type of interaction. These are:
 
   cell_max_size:             8000000
   cell_sub_size_pair_hydro:  256000000
-  cell_sub_size_self_hydro:  32000
   cell_sub_size_pair_grav:   256000000
   cell_sub_size_self_grav:   32000
   cell_sub_size_pair_stars:  256000000
-  cell_sub_size_self_stars:  32000
+  cell_sub_size_self_interactions: 100000000
   cell_split_size:           400
 
 when possible cells that exceed these constraints will be split into a further
