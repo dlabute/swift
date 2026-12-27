@@ -2623,6 +2623,8 @@ int cell_unskip_black_holes_tasks(struct cell *c, struct scheduler *s) {
 
           /* Receive the foreign parts to compute BH accretion rates and do the
            * swallowing */
+          /* rho only carries the active parts, so xv is needed for the rest. */
+          scheduler_activate_recv(s, ci->mpi.recv, task_subtype_xv);
           scheduler_activate_recv(s, ci->mpi.recv, task_subtype_rho);
           scheduler_activate_recv(s, ci->mpi.recv, task_subtype_part_swallow);
           scheduler_activate_recv(s, ci->mpi.recv, task_subtype_bpart_merger);
@@ -2641,6 +2643,7 @@ int cell_unskip_black_holes_tasks(struct cell *c, struct scheduler *s) {
           scheduler_activate_recv(s, ci->mpi.recv, task_subtype_bpart_feedback);
 
           /* Send the local part information */
+          scheduler_activate_send(s, cj->mpi.send, task_subtype_xv, ci_nodeID);
           scheduler_activate_send(s, cj->mpi.send, task_subtype_rho, ci_nodeID);
           scheduler_activate_send(s, cj->mpi.send, task_subtype_part_swallow,
                                   ci_nodeID);
@@ -2668,6 +2671,8 @@ int cell_unskip_black_holes_tasks(struct cell *c, struct scheduler *s) {
 
           /* Receive the foreign parts to compute BH accretion rates and do the
            * swallowing */
+          /* rho only carries the active parts, so xv is needed for the rest. */
+          scheduler_activate_recv(s, cj->mpi.recv, task_subtype_xv);
           scheduler_activate_recv(s, cj->mpi.recv, task_subtype_rho);
           scheduler_activate_recv(s, cj->mpi.recv, task_subtype_part_swallow);
           scheduler_activate_recv(s, cj->mpi.recv, task_subtype_bpart_merger);
@@ -2686,6 +2691,7 @@ int cell_unskip_black_holes_tasks(struct cell *c, struct scheduler *s) {
           scheduler_activate_recv(s, cj->mpi.recv, task_subtype_bpart_feedback);
 
           /* Send the local part information */
+          scheduler_activate_send(s, ci->mpi.send, task_subtype_xv, cj_nodeID);
           scheduler_activate_send(s, ci->mpi.send, task_subtype_rho, cj_nodeID);
           scheduler_activate_send(s, ci->mpi.send, task_subtype_part_swallow,
                                   cj_nodeID);

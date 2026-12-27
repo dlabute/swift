@@ -733,6 +733,10 @@ void engine_addtasks_recv_hydro(
     if (with_feedback) {
       t_prep1 = scheduler_addtask(s, task_type_recv, task_subtype_part_prep1,
                                   c->mpi.tag, 0, c, NULL);
+
+      /* part_prep1 now carries only the particles a ray targeted, so it
+       * must land after this step's xv, which overwrites every particle. */
+      scheduler_addunlock(s, t_xv, t_prep1);
     }
 #endif
 
