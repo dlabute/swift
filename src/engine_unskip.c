@@ -388,7 +388,8 @@ static void engine_unskip_gravity_split(struct cell *c, struct engine *e,
     engine_unskip_grav_items_add(own, c, l->t, engine_unskip_grav_item_task);
 
   /* Same recursion criterion as in engine_do_unskip_gravity() */
-  if (c->split && ((c->maxdepth - c->depth) >= space_subdepth_diff_grav)) {
+  if (c->split && (cell_can_split_self_gravity_task(c) ||
+                   cell_can_split_pair_gravity_task(c))) {
     for (int k = 0; k < 8; k++) {
       struct cell *cp = c->progeny[k];
       if (cp == NULL) continue;

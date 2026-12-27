@@ -19,24 +19,22 @@
 #ifndef SWIFT_QUEUE_H
 #define SWIFT_QUEUE_H
 
+/* Some standard headers. */
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <stdint.h>
+
 /* Includes. */
 #include "cell.h"
-#include "lock.h"
+#include "ordered_queue.h"
 #include "task.h"
+#include "thread_wake.h"
 
 /* Some constants. */
-#define queue_maxsuper 50
-#define queue_sizeinit 100
-#define queue_sizegrow 2
-#define queue_search_window 8
-#define queue_incoming_size 10240
-#define queue_struct_align 64
-
-/* Constants dealing with task de-priorization. */
-#define queue_lock_fail_reweight_factor 0.5
-/* #define queue_lock_fail_reweight_mask \
-  ((1ULL << task_type_send) | (1ULL << task_type_recv)) */
-#define queue_lock_fail_reweight_mask ((1ULL << task_type_count) - 1)
+#define queue_sizeinit 100          /* Initial ordered queue capacity */
+#define queue_incoming_size 10240   /* Incoming task ring-buffer capacity per queue */
+#define queue_struct_align 64       /* Queue structure alignment in bytes */
 
 /* Counters. */
 enum {
@@ -45,45 +43,59 @@ enum {
 };
 extern int queue_counter[queue_counter_count];
 
-/** Struct containing a task offset and a weight, used to build the binary heap
- * of tasks in the queue. */
-struct queue_entry {
-  /* The offset of the task in the task list. */
-  int tid;
-
-  /* The weight of the task. This is stored in queue as well since it may well
-   * be adjusted dynamically. */
-  float weight;
-};
-
-/** The queue struct. */
+/** The queue struct.
+ *  Grouped into cache-aligned (via _Alignas) groups based on usage patterns. */
 struct queue {
 
-  /* The lock to access this queue. */
-  swift_lock_type lock;
+  /* Computational queue lock and ordered queue state. */
+  pthread_mutex_t lock;
+  ordered_queue_t ordered_tasks;
 
-  /* Size, count and next element. */
-  int size, count;
-
-  /* The actual tasks to which the indices refer. */
+  /* Computational backlog counters and incoming DEQ. */
+  _Alignas(queue_struct_align) atomic_int count;
+  atomic_uint count_incoming;
+  _Atomic uint64_t work_backlog;
   struct task *tasks;
-
-  /* The task indices and weights. */
-  struct queue_entry *entries;
-
-  /* DEQ for incoming tasks. */
   int *tid_incoming;
-  volatile unsigned int first_incoming, last_incoming, count_incoming;
+  volatile unsigned int first_incoming, last_incoming;
+
+  /* Worker synchronization state. */
+  _Alignas(queue_struct_align) atomic_bool idle;
+  const atomic_bool *shutdown;
+  swift_thread_wake_type wake_event;
+
+  /* Hot-task counter, isolated from frequently modified queue state. */
+  _Alignas(queue_struct_align) atomic_uint hot_count;
 
 } __attribute__((aligned(queue_struct_align)));
 
 /* Function prototypes. */
-struct task *queue_gettask(struct queue *q, const struct task *prev,
-                           int blocking);
-void queue_init(struct queue *q, struct task *tasks);
+struct task *queue_gettask(struct queue *q, bool blocking);
+void queue_init(struct queue *q, struct task *tasks, const atomic_bool *shutdown);
+void queue_shutdown(struct queue *q);
 void queue_insert(struct queue *q, struct task *t);
 void queue_clean(struct queue *q);
-
+bool queue_is_idle(const struct queue *q);
+void queue_wake(struct queue *q);
 void queue_dump(int nodeID, int index, FILE *file, struct queue *q);
+
+/* Number of tasks waiting to be processed by the queue. */
+static inline int queue_task_backlog(const struct queue *q) {
+  /* count_incoming is read BEFORE count. Tasks move from the incoming buffer
+  * to the ordered list by incrementing count and then decrementing
+  * count_incoming (with release), so reading in this order may briefly count
+  * a task twice but never reports a queue holding a task as empty.
+  * Keep the reads as separate statements: the order in which the operands
+  * of + are read is unspecified.
+  */
+  const unsigned int incoming = atomic_load(&q->count_incoming);
+  const int listed = atomic_load(&q->count);
+  return (int)incoming + listed;
+}
+
+/* Total estimated computational workload in the queue backlog. */
+static inline uint64_t queue_work_backlog(const struct queue *q) {
+  return atomic_load_explicit(&q->work_backlog, memory_order_relaxed);
+}
 
 #endif /* SWIFT_QUEUE_H */

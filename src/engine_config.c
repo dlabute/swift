@@ -253,12 +253,8 @@ void engine_config(int restart, int fof, struct engine *e,
     parser_get_param_string(params, "Restarts:resubmit_command",
                             e->resubmit_command);
 
-  /* Get the number of queues */
-  int nr_queues =
-      parser_get_opt_param_int(params, "Scheduler:nr_queues", e->nr_threads);
-  if (nr_queues <= 0) nr_queues = e->nr_threads;
-  if (nr_queues != nr_task_threads)
-    message("Number of task queues set to %d", nr_queues);
+  /* Require one queue per runner. */
+  const int nr_queues = e->nr_threads;
   e->s->nr_queues = nr_queues;
 
   /* Get the frequency of the dependency graph dumping */
@@ -884,11 +880,6 @@ void engine_config(int restart, int fof, struct engine *e,
   e->s->multipoles_sub = (struct gravity_tensors **)calloc(
       nr_pool_threads + 1, sizeof(struct gravity_tensors *));
 
-  /* First of all, init the barrier and lock it. */
-  if (swift_barrier_init(&e->wait_barrier, NULL, e->nr_threads + 1) != 0 ||
-      swift_barrier_init(&e->run_barrier, NULL, e->nr_threads + 1) != 0)
-    error("Failed to initialize barrier.");
-
   /* Expected average for tasks per cell. If set to zero we use a heuristic
    * guess based on the numbers of cells and how many tasks per cell we expect.
    * On restart this number cannot be estimated (no cells yet), so we recover
@@ -982,40 +973,27 @@ void engine_config(int restart, int fof, struct engine *e,
 
   for (int k = 0; k < e->nr_threads; k++) {
     e->runners[k].id = k;
+    e->runners[k].qid = k;
     e->runners[k].e = e;
-    if (pthread_create(&e->runners[k].thread, NULL, &runner_main,
-                       &e->runners[k]) != 0)
-      error("Failed to create runner thread.");
 
     /* Try to pin the runner to a given core */
     if (with_aff &&
         (e->policy & engine_policy_setaffinity) == engine_policy_setaffinity) {
 #if defined(HAVE_SETAFFINITY)
 
-      /* Set a reasonable queue ID. */
+      /* Set the runner's CPU ID. */
       int coreid = k % nr_affinity_cores;
       e->runners[k].cpuid = cpuid[coreid];
-
-      if (nr_queues < e->nr_threads)
-        e->runners[k].qid = cpuid[coreid] * nr_queues / nr_affinity_cores;
-      else
-        e->runners[k].qid = k;
 
       /* Set the cpu mask to zero | e->id. */
       CPU_ZERO(&cpuset);
       CPU_SET(cpuid[coreid], &cpuset);
-
-      /* Apply this mask to the runner's pthread. */
-      if (pthread_setaffinity_np(e->runners[k].thread, sizeof(cpu_set_t),
-                                 &cpuset) != 0)
-        error("Failed to set thread affinity.");
 
 #else
       error("SWIFT was not compiled with affinity enabled.");
 #endif
     } else {
       e->runners[k].cpuid = k;
-      e->runners[k].qid = k * nr_queues / e->nr_threads;
     }
 
     /* Allocate particle caches. */
@@ -1028,6 +1006,20 @@ void engine_config(int restart, int fof, struct engine *e,
     e->runners[k].cj_cache.count = 0;
     cache_init(&e->runners[k].ci_cache, CACHE_SIZE);
     cache_init(&e->runners[k].cj_cache, CACHE_SIZE);
+#endif
+
+    if (pthread_create(&e->runners[k].thread, NULL, &runner_main,
+                       &e->runners[k]) != 0)
+      error("Failed to create runner thread.");
+
+#if defined(HAVE_SETAFFINITY)
+    if (with_aff &&
+        (e->policy & engine_policy_setaffinity) == engine_policy_setaffinity) {
+      /* Apply this mask to the runner's pthread. */
+      if (pthread_setaffinity_np(e->runners[k].thread, sizeof(cpu_set_t),
+                                 &cpuset) != 0)
+        error("Failed to set thread affinity.");
+    }
 #endif
 
     if (verbose) {
@@ -1064,9 +1056,6 @@ void engine_config(int restart, int fof, struct engine *e,
   /* Start the dumper thread.*/
   engine_dumper_init(e);
 #endif
-
-  /* Wait for the runner threads to be in place. */
-  swift_barrier_wait(&e->wait_barrier);
 
   if (e->nodeID == 0) {
     clocks_gettime(&toc);
