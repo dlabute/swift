@@ -38,6 +38,7 @@
  * @param cosmo The cosmological model.
  * @param fb_props Properties of the feedback scheme.
  * @param ti_current Current integer time value
+ * @param ray_directions Precomputed unit directions of the SNII rays.
  */
 __attribute__((always_inline)) INLINE static void
 runner_iact_nonsym_feedback_density(const float r2, const float dx[3],
@@ -46,7 +47,8 @@ runner_iact_nonsym_feedback_density(const float r2, const float dx[3],
                                     const struct xpart *xpj,
                                     const struct cosmology *cosmo,
                                     const struct feedback_props *fb_props,
-                                    const integertime_t ti_current) {
+                                    const integertime_t ti_current,
+                                    const double ray_directions[][3]) {
 
   /* Get the gas mass. */
   const float mj = hydro_get_mass(pj);
