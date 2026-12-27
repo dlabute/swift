@@ -601,6 +601,13 @@ void engine_io(struct engine *e) {
           pm_mesh_allocate(e->mesh);
 #ifdef WITH_MPI
         engine_allocate_foreign_particles(e, /*fof=*/0);
+
+        /* Reallocating foreign particle arrays resets the rebuild-relative
+         * particle pointers on the receiving ranks. Force a rebuild before
+         * the next time-step to restore consistency between local and foreign
+         * cells, preventing incorrect particle offsets during subsequent
+         * MPI exchanges of star formation counts. */
+        e->forcerebuild = 1;
 #endif
 
         /* ... and find the next output time */
