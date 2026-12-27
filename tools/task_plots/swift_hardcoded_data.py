@@ -92,6 +92,8 @@ TASKTYPES = [
     "rt_advance_cell_time",
     "rt_sort",
     "rt_collect_times",
+    "extra_ghost_in",
+    "extra_ghost_out",
     #  "count",
 ]
 

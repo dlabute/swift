@@ -281,11 +281,15 @@ void engine_addtasks_send_hydro(struct engine *e, struct cell *ci,
 
       scheduler_addunlock(s, t_gradient, ci->hydro.super->hydro.end_force);
 
-      scheduler_addunlock(s, ci->hydro.super->hydro.extra_ghost, t_gradient);
+      /* The gradient data is ready to send once all pieces of the
+       * super_hydro-cell's extra ghost are done. */
+      scheduler_addunlock(s, ci->hydro.super->hydro.extra_ghost_out,
+                          t_gradient);
 
-      /* The send_rho task should unlock the super_hydro-cell's extra_ghost
-       * task. */
-      scheduler_addunlock(s, t_rho, ci->hydro.super->hydro.extra_ghost);
+      /* The send_rho task should unlock the super_hydro-cell's extra ghost
+       * (all its pieces, via the implicit in task): the extra ghost changes
+       * the particles, so the density data must have left first. */
+      scheduler_addunlock(s, t_rho, ci->hydro.super->hydro.extra_ghost_in);
 
       /* The send_rho task depends on the cell's ghost task. */
       scheduler_addunlock(s, ci->hydro.super->hydro.ghost_out, t_rho);
@@ -1673,6 +1677,52 @@ void engine_add_ghosts(struct engine *e, struct cell *c, struct task *ghost_in,
 }
 
 /**
+ * @brief Recursively add non-implicit extra ghost tasks to a cell hierarchy.
+ *
+ * The extra ghost used to be a single task on the hydro super-cell, which
+ * processed every particle of that cell on one thread. For dense super-cells
+ * this became a long serial bottleneck on the critical path, since every
+ * force task of the super-cell waits for it. We now split it exactly like
+ * the ghost (see engine_add_ghosts()): one task per sub-cell holding fewer
+ * than engine_max_parts_per_ghost particles (or per leaf), all placed
+ * between the super-cell's implicit extra_ghost_in and extra_ghost_out
+ * tasks, so the pieces can run in parallel.
+ *
+ * runner_do_extra_ghost() already recurses over a cell's progeny, so a task
+ * on a sub-cell processes exactly the particles of that sub-cell.
+ *
+ * @param e The #engine.
+ * @param c The current (sub-)cell.
+ * @param extra_ghost_in The super-cell's implicit task preceding the pieces.
+ * @param extra_ghost_out The super-cell's implicit task following the pieces.
+ */
+void engine_add_extra_ghosts(struct engine *e, struct cell *c,
+                             struct task *extra_ghost_in,
+                             struct task *extra_ghost_out) {
+
+  /* Abort as there are no hydro particles here? */
+  if (c->hydro.count_total == 0) return;
+
+  /* If we have reached the leaf OR have too few particles to split further */
+  if (!c->split || c->hydro.count_total < engine_max_parts_per_ghost) {
+
+    /* Add one piece of the extra ghost and place it between in and out. */
+    struct scheduler *s = &e->sched;
+    c->hydro.extra_ghost = scheduler_addtask(
+        s, task_type_extra_ghost, task_subtype_none, 0, 0, c, NULL);
+    scheduler_addunlock(s, extra_ghost_in, c->hydro.extra_ghost);
+    scheduler_addunlock(s, c->hydro.extra_ghost, extra_ghost_out);
+
+  } else {
+    /* Keep recursing */
+    for (int k = 0; k < 8; k++)
+      if (c->progeny[k] != NULL)
+        engine_add_extra_ghosts(e, c->progeny[k], extra_ghost_in,
+                                extra_ghost_out);
+  }
+}
+
+/**
  * @brief Recursively add non-implicit star ghost tasks to a cell hierarchy.
  */
 void engine_add_star_ghosts(struct engine *e, struct cell *c,
@@ -1833,10 +1883,17 @@ void engine_make_hierarchical_tasks_hydro(struct engine *e, struct cell *c,
                             /* implicit = */ 1, c, NULL);
       engine_add_ghosts(e, c, c->hydro.ghost_in, c->hydro.ghost_out);
 
-      /* Generate the extra ghost task. */
+      /* Generate the extra ghost tasks: implicit in/out tasks on the
+       * super-cell, with the real work split over sub-cells in between. */
 #ifdef EXTRA_HYDRO_LOOP
-      c->hydro.extra_ghost = scheduler_addtask(
-          s, task_type_extra_ghost, task_subtype_none, 0, 0, c, NULL);
+      c->hydro.extra_ghost_in =
+          scheduler_addtask(s, task_type_extra_ghost_in, task_subtype_none, 0,
+                            /* implicit = */ 1, c, NULL);
+      c->hydro.extra_ghost_out =
+          scheduler_addtask(s, task_type_extra_ghost_out, task_subtype_none,
+                            0, /* implicit = */ 1, c, NULL);
+      engine_add_extra_ghosts(e, c, c->hydro.extra_ghost_in,
+                              c->hydro.extra_ghost_out);
 #endif
 
       /* Stars */
@@ -2503,10 +2560,12 @@ static inline void engine_make_hydro_loops_dependencies(
 
   /* density loop --> ghost --> gradient loop --> extra_ghost */
   /* extra_ghost --> force loop  */
+  /* Both ghosts are split over sub-cells, so we link to the implicit in/out
+   * tasks of the super-cell, which bracket all the pieces. */
   scheduler_addunlock(sched, density, c->hydro.super->hydro.ghost_in);
   scheduler_addunlock(sched, c->hydro.super->hydro.ghost_out, gradient);
-  scheduler_addunlock(sched, gradient, c->hydro.super->hydro.extra_ghost);
-  scheduler_addunlock(sched, c->hydro.super->hydro.extra_ghost, force);
+  scheduler_addunlock(sched, gradient, c->hydro.super->hydro.extra_ghost_in);
+  scheduler_addunlock(sched, c->hydro.super->hydro.extra_ghost_out, force);
 }
 
 #else

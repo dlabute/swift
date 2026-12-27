@@ -120,6 +120,12 @@ enum task_types {
   task_type_rt_advance_cell_time,
   task_type_rt_sort,
   task_type_rt_collect_times,
+  /* The extra ghost is split over sub-cells like the ghost; these two
+   * implicit tasks bracket the pieces (in->extra_ghost->out). They are
+   * appended at the end so existing task type numbers do not change
+   * (e.g. the per-type costs in partition_fixed_costs.h). */
+  task_type_extra_ghost_in,  /* Implicit */
+  task_type_extra_ghost_out, /* Implicit */
   task_type_count
 } __attribute__((packed));
 
