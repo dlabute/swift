@@ -1541,6 +1541,11 @@ void engine_make_hierarchical_tasks_gravity(struct engine *e, struct cell *c) {
   const int stars_only_gravity =
       (e->policy & engine_policy_stars) && !(e->policy & engine_policy_hydro);
 
+  /* Split self and pair tasks on this cell's sub-cells wait on this cell's
+   * implicit tasks, so the cell needs them if either kind can be split. */
+  const int self_task_can_split = cell_can_split_self_gravity_task(c);
+  const int pair_tasks_can_split = cell_can_split_pair_gravity_task(c);
+
   /* Are we in a super-cell ? */
   if (c->grav.super == c) {
 
@@ -1606,9 +1611,8 @@ void engine_make_hierarchical_tasks_gravity(struct engine *e, struct cell *c) {
     }
   }
 
-  /* We are below the super-cell but not below the maximal splitting depth */
-  else if ((c->grav.super != NULL) &&
-           ((c->maxdepth - c->depth) >= space_subdepth_diff_grav)) {
+  /* We are below the super-cell and this cell's tasks can be split */
+  else if ((c->grav.super != NULL) && (self_task_can_split || pair_tasks_can_split)) {
 
     /* Local tasks only... */
     if (c->nodeID == e->nodeID) {
@@ -1631,8 +1635,8 @@ void engine_make_hierarchical_tasks_gravity(struct engine *e, struct cell *c) {
     }
   }
 
-  /* Recurse but not below the maximal splitting depth */
-  if (c->split && ((c->maxdepth - c->depth) >= space_subdepth_diff_grav))
+  /* Recurse while this cell's tasks can be split */
+  if (c->split && (self_task_can_split || pair_tasks_can_split))
     for (int k = 0; k < 8; k++)
       if (c->progeny[k] != NULL)
         engine_make_hierarchical_tasks_gravity(e, c->progeny[k]);

@@ -1559,15 +1559,25 @@ when possible cells that exceed these constraints will be split into a further
 level of sub-cells. So for instance a sub-cell should not contain more than
 400 particles (this number defines the scale of most `N*N` interactions).
 
-To control the number of self-gravity tasks we have the parameter:
+Gravity tasks are only split in cells that can contain a dense region. This is
+controlled by the parameter:
 
 .. code:: YAML
 
-  cell_subdepth_diff_grav:   4
+  cell_sub_size_self_grav_min_density:   1e6
 
-which stops these from being done at the scale of the leaf cells, of which
-there can be a large number. In this case cells with gravity tasks must be at
-least 4 levels above the leaf cells (when possible).
+The density is the number of particles that a top-level cell would hold if it
+were as crowded as the densest sub-cell. The code uses the highest value it could
+have, ``cell_split_size`` x 8^(depth of the deepest sub-cell), and only splits
+the task if this is at least the parameter's value. It applies to both the self
+and pair gravity tasks.
+
+Setting ``cell_sub_size_pair_grav`` to 0 makes the code work it out from
+``cell_sub_size_self_grav`` (its square divided by 2), so that both kinds of tasks
+are split at the same amount of work.
+
+The friends-of-friends tasks are split in the same way as the self-gravity tasks,
+using ``cell_sub_size_self_grav`` and ``cell_sub_size_self_grav_min_density``.
 
 To control the depth at which the ghost tasks are placed, there are two
 parameters (one for the gas, one for the stars). These specify the maximum

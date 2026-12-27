@@ -13,7 +13,6 @@ Restarts:
 Scheduler:
   max_top_level_cells:       64
   cell_sub_size_self_grav:   2048
-  cell_subdepth_diff_grav:   2
   cell_split_size:           200
   cell_extra_gparts:         100     # (Optional) Number of spare gparts per top-level allocated at rebuild time for on-the-fly creation.
   

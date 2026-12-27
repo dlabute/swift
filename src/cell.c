@@ -1823,14 +1823,8 @@ static int cell_check_grav_mesh_pairs_recursive(struct cell *ci,
   /* Self-interaction? */
   if (cj == NULL) {
 
-    /* Should this self task be split?
-     * Matches scheduler_splittask_gravity logic */
+    /* Should this self task be split? */
     if (cell_can_split_self_gravity_task(ci)) {
-
-      /* Check particle count threshold - matches scheduler_splittask_gravity */
-      if (ci->grav.count < space_subsize_self_grav) {
-        return 0;
-      }
 
       /* Recurse on self interactions for each progeny */
       for (int k = 0; k < 8; k++) {

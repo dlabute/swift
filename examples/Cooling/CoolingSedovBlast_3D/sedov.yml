@@ -82,7 +82,6 @@ Scheduler:
   cell_sub_size_pair_grav: 256000000
   cell_sub_size_self_grav: 32000
   cell_split_size: 400
-  cell_subdepth_diff_grav: 4
   cell_extra_parts: 0
   cell_extra_sparts: 100
   cell_extra_gparts: 0
