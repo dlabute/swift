@@ -230,8 +230,8 @@ static void engine_do_unskip_gravity(struct cell *c, struct engine *e) {
     cell_check_grav_mesh_pairs(c, e);
   }
 
-  /* Recurse */
-  if (c->split && ((c->maxdepth - c->depth) >= space_subdepth_diff_grav)) {
+  /* Recurse while this cell's tasks can be split */
+  if (c->split && (cell_can_split_self_gravity_task(c) || cell_can_split_pair_gravity_task(c))) {
     for (int k = 0; k < 8; k++) {
       if (c->progeny[k] != NULL) {
         struct cell *cp = c->progeny[k];

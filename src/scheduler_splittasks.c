@@ -305,9 +305,6 @@ static void scheduler_splittask_gravity(struct task *t, struct scheduler *s) {
 
       /* Should we split this task? */
       if (cell_can_split_self_gravity_task(ci)) {
-        if (scheduler_dosub && ci->grav.count < space_subsize_self_grav) {
-          /* Otherwise, split it. */
-        } else {
           /* Take a step back (we're going to recycle the current task)... */
           redo = 1;
 
@@ -347,7 +344,6 @@ static void scheduler_splittask_gravity(struct task *t, struct scheduler *s) {
               } /* cpj loop */
             } /* cpi loop */
           } /* Self-gravity only */
-        } /* Make tasks explicitly */
       } /* Cell is split */
     } /* Self interaction */
 
@@ -473,7 +469,7 @@ static void scheduler_splittask_fof(struct task *t, struct scheduler *s) {
       }
 
       /* Is this cell even split? */
-      if (cell_can_split_self_fof_task(ci)) {
+      if (cell_can_split_self_gravity_task(ci)) {
 
         /* Take a step back (we're going to recycle the current task)... */
         redo = 1;
