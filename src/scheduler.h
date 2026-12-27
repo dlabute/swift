@@ -38,6 +38,7 @@
 #include "queue.h"
 #include "task.h"
 #include "threadpool.h"
+#include "swift_array.h"
 
 /* Some constants. */
 #define scheduler_maxwait 3
@@ -53,6 +54,12 @@
 /* Flags . */
 #define scheduler_flag_none 0
 #define scheduler_flag_steal (1 << 1)
+
+/* Thread-local storage for task dependencies during task construction. */
+struct scheduler_unlock_buffer {
+  task_ptr_array_t unlocks;
+  swift_int_array_t unlock_ind;
+} __attribute__((aligned(64)));
 
 /* Data of a scheduler. */
 struct scheduler {
@@ -82,9 +89,9 @@ struct scheduler {
   int active_count;
 
   /* The task unlocks. */
-  struct task **volatile unlocks;
-  int *volatile unlock_ind;
-  volatile int nr_unlocks, size_unlocks, completed_unlock_writes;
+  struct task **unlocks;
+  int nr_unlocks, size_unlocks;
+  struct scheduler_unlock_buffer *unlock_buffers; /* Per-thread task dependency buffers. */
 
   /* Lock for this scheduler. */
   swift_lock_type lock;

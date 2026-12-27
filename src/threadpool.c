@@ -148,6 +148,7 @@ void threadpool_dump_log(struct threadpool *tp, const char *filename,
 static void threadpool_chomp(struct threadpool *tp, int tid) {
 
   /* Store the thread ID as thread specific data. */
+  void *previous_tid = pthread_getspecific(threadpool_tid);
   int localtid = tid;
   pthread_setspecific(threadpool_tid, &localtid);
 
@@ -186,6 +187,9 @@ static void threadpool_chomp(struct threadpool *tp, int tid) {
     threadpool_log(tp, tid, chunk_size, tic, getticks());
 #endif
   }
+
+  /* Restore the previous thread ID before leaving the mapper. */
+  pthread_setspecific(threadpool_tid, previous_tid);
 }
 
 /**

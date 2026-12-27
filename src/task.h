@@ -29,6 +29,7 @@
 #include "align.h"
 #include "cycle.h"
 #include "timeline.h"
+#include "swift_array.h"
 
 /* Forward declarations to avoid circular inclusion dependencies. */
 struct cell;
@@ -297,6 +298,9 @@ struct task {
 #endif /* SWIFT_DEBUG_CHECKS */
 
 } SWIFT_STRUCT_ALIGN;
+
+/* Growing array of task pointers. */
+swift_array(task_ptr_array, struct task *)
 
 /* Function prototypes. */
 void task_unlock(struct task *t);
