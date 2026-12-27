@@ -28,7 +28,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 /* METIS/ParMETIS headers only used when MPI is also available. */
 #ifdef HAVE_PARMETIS
 #include <parmetis.h>
@@ -302,18 +302,12 @@ static void repart_edge_metis(int vweights, int eweights, int timebins,
 #endif
 
   /* Merge the weights arrays across all nodes. */
-  int res;
   if (vweights) {
-    res = MPI_Allreduce(MPI_IN_PLACE, weights_v, nr_cells, MPI_DOUBLE, MPI_SUM,
-                        MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS)
-      mpi_error(res, "Failed to allreduce vertex weights.");
+    smpi_allreduce(weights_v, weights_v, nr_cells, SMPI_DOUBLE, SMPI_SUM);
   }
 
   if (eweights) {
-    res = MPI_Allreduce(MPI_IN_PLACE, weights_e, nadjcny, MPI_DOUBLE, MPI_SUM,
-                        MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to allreduce edge weights.");
+    smpi_allreduce(weights_e, weights_e, nadjcny, SMPI_DOUBLE, SMPI_SUM);
   }
 
   /* Allocate cell list for the partition. If not already done. */

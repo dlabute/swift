@@ -29,11 +29,6 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* Load the profiler header, if needed. */
 #ifdef WITH_PROFILER
 #include <gperftools/profiler.h>

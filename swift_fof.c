@@ -37,7 +37,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* Local headers. */
@@ -105,34 +105,18 @@ int main(int argc, char *argv[]) {
   int nr_nodes = 1, myrank = 0;
 
 #ifdef WITH_MPI
-  /* Start by initializing MPI. */
-  int res = 0, prov = 0;
-  if ((res = MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &prov)) !=
-      MPI_SUCCESS)
-    error("Call to MPI_Init failed with error %i.", res);
-  if (prov != MPI_THREAD_MULTIPLE)
-    error(
-        "MPI does not provide the level of threading"
-        " required (MPI_THREAD_MULTIPLE).");
-  if ((res = MPI_Comm_size(MPI_COMM_WORLD, &nr_nodes)) != MPI_SUCCESS)
-    error("MPI_Comm_size failed with error %i.", res);
-  if ((res = MPI_Comm_rank(MPI_COMM_WORLD, &myrank)) != MPI_SUCCESS)
-    error("Call to MPI_Comm_rank failed with error %i.", res);
+  /* Initialize SMPI and get the rank and size of this job. */
+  smpi_init();
 
   /* Make sure messages are stamped with the correct rank and step. */
+  myrank = smpi_get_rank();
+  nr_nodes = smpi_get_size();
   engine_rank = myrank;
   engine_current_step = 0;
 
-  if ((res = MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN)) !=
-      MPI_SUCCESS)
-    error("Call to MPI_Comm_set_errhandler failed with error %i.", res);
   if (myrank == 0)
     printf("[0000] [00000.0] main: MPI is up and running with %i node(s).\n\n",
            nr_nodes);
-  if (nr_nodes == 1) {
-    message("WARNING: you are running with one MPI rank.");
-    message("WARNING: you should use the non-MPI version of this program.");
-  }
   fflush(stdout);
 
 #endif
@@ -356,7 +340,7 @@ int main(int argc, char *argv[]) {
   }
 #ifdef WITH_MPI
   /* Broadcast the parameter file */
-  MPI_Bcast(params, sizeof(struct swift_params), MPI_BYTE, 0, MPI_COMM_WORLD);
+  smpi_bcast(params, sizeof(*params), 0);
 #endif
 
   /* "Read" the Select Output file - this should actually do nothing, but
@@ -481,16 +465,16 @@ int main(int argc, char *argv[]) {
                    &Nsink, &Nspart, &Nbpart, &flag_entropy_ICs, with_hydro,
                    /*with_grav=*/1, with_sinks, with_stars, with_black_holes,
                    with_cosmology, cleanup_h, cleanup_sqrt_a, cosmo.h, cosmo.a,
-                   myrank, nr_nodes, MPI_COMM_WORLD, MPI_INFO_NULL, nr_threads,
-                   /*dry_run=*/0, /*remap_ids=*/0, &ics_metadata);
+                   myrank, nr_nodes, smpi_get_comm_world(), MPI_INFO_NULL,
+                   nr_threads, /*dry_run=*/0, /*remap_ids=*/0, &ics_metadata);
 #else
   read_ic_serial(ICfileName, &us, dim, &parts, &gparts, &sinks, &sparts,
                  &bparts, &Ngas, &Ngpart, &Ngpart_background, &Nnupart, &Nsink,
                  &Nspart, &Nbpart, &flag_entropy_ICs, with_hydro,
                  /*with_grav=*/1, with_sinks, with_stars, with_black_holes,
                  with_cosmology, cleanup_h, cleanup_sqrt_a, cosmo.h, cosmo.a,
-                 myrank, nr_nodes, MPI_COMM_WORLD, MPI_INFO_NULL, nr_threads,
-                 /*dry_run=*/0, /*remap_ids=*/0, &ics_metadata);
+                 myrank, nr_nodes, nr_threads, /*dry_run=*/0, /*remap_ids=*/0,
+                 &ics_metadata);
 #endif
 #else
   read_ic_single(ICfileName, &us, dim, &parts, &gparts, &sinks, &sparts,
@@ -528,8 +512,8 @@ int main(int argc, char *argv[]) {
   N_long[swift_type_black_hole] = Nbpart;
   N_long[swift_type_neutrino] = Nnupart;
   N_long[swift_type_count] = Ngpart;
-  MPI_Allreduce(N_long, N_total, swift_type_count + 1, MPI_LONG_LONG_INT,
-                MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(N_long, N_total, swift_type_count + 1, SMPI_LONG_LONG,
+                 SMPI_SUM);
 #else
   N_total[swift_type_gas] = Ngas;
   N_total[swift_type_dark_matter] =
@@ -616,8 +600,8 @@ int main(int argc, char *argv[]) {
   N_long[swift_type_stars] = s.nr_sparts;
   N_long[swift_type_black_hole] = s.nr_bparts;
   N_long[swift_type_neutrino] = s.nr_nuparts;
-  MPI_Allreduce(N_long, N_total, swift_type_count + 1, MPI_LONG_LONG_INT,
-                MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(N_long, N_total, swift_type_count + 1, SMPI_LONG_LONG,
+                 SMPI_SUM);
 #else
   N_total[swift_type_gas] = s.nr_parts;
   N_total[swift_type_dark_matter] =
@@ -726,7 +710,7 @@ int main(int argc, char *argv[]) {
   engine_dump_snapshot(&e, /*fof=*/1);
 
 #ifdef WITH_MPI
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 #endif
 
   /* Dump the task data using the given frequency. */
@@ -785,8 +769,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef WITH_MPI
   partition_clean(&initial_partition, &reparttype);
-  if ((res = MPI_Finalize()) != MPI_SUCCESS)
-    error("call to MPI_Finalize failed with error %i.", res);
+  smpi_shutdown();
 #endif
 
   /* Say goodbye. */

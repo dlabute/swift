@@ -25,7 +25,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -58,8 +58,7 @@ void space_update_unique_id(struct space *s) {
   int *all_requires = (int *)malloc(sizeof(int) * e->nr_nodes);
 
   /* Do the communication */
-  MPI_Allgather(&require_new_batch, 1, MPI_INT, all_requires, 1, MPI_INT,
-                MPI_COMM_WORLD);
+  smpi_allgather(&require_new_batch, all_requires, sizeof(require_new_batch));
 
   /* Compute the position of this rank batch and the position of
      the next free batch. */
@@ -203,8 +202,8 @@ void space_init_unique_id(struct space *s, int nr_nodes) {
 
 #ifdef WITH_MPI
   /* Find the global max. */
-  MPI_Allreduce(MPI_IN_PLACE, &s->unique_id.global_next_id, 1, MPI_LONG_LONG,
-                MPI_MAX, MPI_COMM_WORLD);
+  smpi_allreduce(&s->unique_id.global_next_id, &s->unique_id.global_next_id, 1,
+                 SMPI_LONG_LONG, SMPI_MAX);
 #endif  // WITH_MPI
 
   /* Get the first unique id. */

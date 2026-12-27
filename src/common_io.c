@@ -65,11 +65,6 @@
 
 #include <hdf5.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /**
  * @brief Converts a C data type to the HDF5 equivalent.
  *

@@ -20,6 +20,10 @@
 /* Config parameters. */
 #include <config.h>
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Some standard headers. */
 #include <math.h>
 #include <stdio.h>
@@ -164,11 +168,6 @@ void lightcone_map_write(struct lightcone_map *map, const hid_t loc_id,
                          const int chunk_size,
                          enum lossy_compression_schemes compression) {
 
-#ifdef WITH_MPI
-  int comm_rank;
-  MPI_Comm_rank(MPI_COMM_WORLD, &comm_rank);
-#endif
-
   /* Find unit conversion factor for this quantity */
   const double map_conversion_factor =
       units_conversion_factor(internal_units, snapshot_units, map->type.units);
@@ -299,7 +298,7 @@ void lightcone_map_write(struct lightcone_map *map, const hid_t loc_id,
   /* Consistency check: will write out expected sum over pixels */
   double total = map->total;
 #ifdef WITH_MPI
-  MPI_Allreduce(&map->total, &total, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(&map->total, &total, 1, SMPI_DOUBLE, SMPI_SUM);
 #endif
   total *= map_conversion_factor;
   io_write_attribute_d(dset_id, "expected_sum", total);

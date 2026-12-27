@@ -20,6 +20,11 @@
 /* Config parameters. */
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Some standard headers. */
 #include <hdf5.h>
 #include <stdio.h>
@@ -647,7 +652,7 @@ void velociraptor_dump_orphan_particles(struct engine *e,
   /* Reopen the output file in MPI mode if necessary */
   hid_t fapl_id = H5Pcreate(H5P_FILE_ACCESS);
 #if defined(HAVE_PARALLEL_HDF5) && defined(WITH_MPI)
-  if (H5Pset_fapl_mpio(fapl_id, MPI_COMM_WORLD, MPI_INFO_NULL) < 0) {
+  if (H5Pset_fapl_mpio(fapl_id, smpi_get_comm_world(), MPI_INFO_NULL) < 0) {
     error("Unable to set MPI mode opening file for orphan particles.");
   }
 #endif
@@ -656,16 +661,14 @@ void velociraptor_dump_orphan_particles(struct engine *e,
   H5Pclose(fapl_id);
 
   /* Determine offsets and lengths to write in output file on this MPI rank */
-  long long offset_ll = 0;
-  long long count_ll = (long long)nr_flagged;
+  size_t file_offset = 0;
   long long ntot_ll = nr_flagged;
 #if defined(HAVE_PARALLEL_HDF5) && defined(WITH_MPI)
-  MPI_Exscan(&count_ll, &offset_ll, 1, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &ntot_ll, 1, MPI_LONG_LONG, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_exscan_sum(&nr_flagged, &file_offset, 1);
+  smpi_allreduce(&ntot_ll, &ntot_ll, 1, SMPI_LONG_LONG, SMPI_SUM);
 #endif
-  hsize_t start[2] = {(hsize_t)offset_ll, (hsize_t)0};
-  hsize_t count[2] = {(hsize_t)count_ll, (hsize_t)3};
+  hsize_t start[2] = {(hsize_t)file_offset, (hsize_t)0};
+  hsize_t count[2] = {(hsize_t)nr_flagged, (hsize_t)3};
   hsize_t dims[2] = {(hsize_t)ntot_ll, (hsize_t)3};
   size_t nr_flagged_all = (size_t)ntot_ll;
 
@@ -817,8 +820,8 @@ void velociraptor_invoke(struct engine *e, const int linked_with_snap) {
 #ifdef WITH_MPI
     /* We need to all-reduce this in case one of the nodes had 0 DM particles.
      */
-    MPI_Allreduce(MPI_IN_PLACE, &high_res_DM_mass, 1, MPI_DOUBLE, MPI_MAX,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(&high_res_DM_mass, &high_res_DM_mass, 1, SMPI_DOUBLE,
+                   SMPI_MAX);
 #endif
 
     const double Omega_cdm = e->cosmology->Omega_cdm;
@@ -942,7 +945,7 @@ void velociraptor_invoke(struct engine *e, const int linked_with_snap) {
     }
     if (engine_rank == 0) io_make_snapshot_subdir(e->snapshot_subdir);
 #ifdef WITH_MPI
-    MPI_Barrier(MPI_COMM_WORLD);
+    smpi_barrier();
 #endif
   }
 
@@ -958,7 +961,7 @@ void velociraptor_invoke(struct engine *e, const int linked_with_snap) {
     }
     if (engine_rank == 0) io_make_snapshot_subdir(subDirName);
 #ifdef WITH_MPI
-    MPI_Barrier(MPI_COMM_WORLD);
+    smpi_barrier();
 #endif
   } else {
     /* Not making separate directories so subDirName=outputDirName */

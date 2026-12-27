@@ -21,7 +21,7 @@
 #include <config.h>
 
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 #ifdef HAVE_FFTW
@@ -1008,8 +1008,7 @@ void power_spectrum(const enum power_type type1, const enum power_type type2,
                    sizeof(int), threadpool_auto_chunk_size, (void *)&shotdata);
 #ifdef WITH_MPI
     /* Add up everybody's shot noise term */
-    MPI_Allreduce(MPI_IN_PLACE, &shotdata.tot12, 1, MPI_DOUBLE, MPI_SUM,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(&shotdata.tot12, &shotdata.tot12, 1, SMPI_DOUBLE, SMPI_SUM);
 #endif
 
     /* Store shot noise */
@@ -1104,22 +1103,13 @@ void power_spectrum(const enum power_type type1, const enum power_type type2,
                      (void *)&densdata2);
 #ifdef WITH_MPI
     /* Merge everybody's share of the grid onto rank 0 */
-    if (e->nodeID == 0)
-      MPI_Reduce(MPI_IN_PLACE, pow_data->powgrid, Ngrid2 * (Ngrid + 2),
-                 MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
-    else
-      MPI_Reduce(pow_data->powgrid, NULL, Ngrid2 * (Ngrid + 2), MPI_DOUBLE,
-                 MPI_SUM, 0, MPI_COMM_WORLD);
+    smpi_reduce(pow_data->powgrid, pow_data->powgrid,
+                (size_t)Ngrid2 * (Ngrid + 2), SMPI_DOUBLE, SMPI_SUM, 0);
 
     /* Same for the secondary grid */
     if (type1 != type2) {
-
-      if (e->nodeID == 0)
-        MPI_Reduce(MPI_IN_PLACE, pow_data->powgrid2, Ngrid2 * (Ngrid + 2),
-                   MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
-      else
-        MPI_Reduce(pow_data->powgrid2, NULL, Ngrid2 * (Ngrid + 2), MPI_DOUBLE,
-                   MPI_SUM, 0, MPI_COMM_WORLD);
+      smpi_reduce(pow_data->powgrid2, pow_data->powgrid2,
+                  (size_t)Ngrid2 * (Ngrid + 2), SMPI_DOUBLE, SMPI_SUM, 0);
     }
 #endif
 

@@ -24,13 +24,25 @@
 #include "part.h"
 #include "space.h"
 
+#ifdef WITH_MPI
+#include <pthread.h>
+#include "smpi.h"
+
+/* The engine consumes completed counts and particle buffers independently. */
+struct proxy_parts_exchange {
+  pthread_mutex_t lock;
+  pthread_cond_t ready;
+  struct proxy *counts, *particles;
+  SMPIBatch sends;
+  int remaining;
+};
+#endif
+
 /* Some constants. */
 #define proxy_buffgrow 1.5
 #define proxy_buffinit 100
 
-/* Number of particle types to exchange with proxies in
-   proxy_parts_exchange_first(). We have parts, gparts, sparts, bparts and
-   sinks to exchange, hence 5 types. */
+/* Gas and extended gas particles share a count. */
 #define PROXY_EXCHANGE_NUMBER_PARTICLE_TYPES 5
 
 /* Proxy tag arithmetic. */
@@ -93,17 +105,11 @@ struct proxy {
   int buff_out[PROXY_EXCHANGE_NUMBER_PARTICLE_TYPES],
       buff_in[PROXY_EXCHANGE_NUMBER_PARTICLE_TYPES];
 
-/* MPI request handles. */
 #ifdef WITH_MPI
-  MPI_Request req_parts_count_out, req_parts_count_in;
-  MPI_Request req_parts_out, req_parts_in;
-  MPI_Request req_xparts_out, req_xparts_in;
-  MPI_Request req_gparts_out, req_gparts_in;
-  MPI_Request req_sparts_out, req_sparts_in;
-  MPI_Request req_bparts_out, req_bparts_in;
-  MPI_Request req_sinks_out, req_sinks_in;
-  MPI_Request req_cells_count_out, req_cells_count_in;
-  MPI_Request req_cells_out, req_cells_in;
+  /* One proxy can be ready for counts or particles, never both. */
+  struct proxy_parts_exchange *exchange;
+  struct proxy *next_ready;
+  int pending_receives;
 #endif
 };
 
@@ -117,8 +123,12 @@ void proxy_sparts_load(struct proxy *p, const struct spart *sparts, int N);
 void proxy_bparts_load(struct proxy *p, const struct bpart *bparts, int N);
 void proxy_sinks_load(struct proxy *p, const struct sink *sinks, int N);
 void proxy_free_particle_buffers(struct proxy *p);
-void proxy_parts_exchange_first(struct proxy *p);
-void proxy_parts_exchange_second(struct proxy *p);
+#ifdef WITH_MPI
+void proxy_parts_exchange_start(struct proxy_parts_exchange *exchange,
+                                struct proxy *proxies, int num_proxies);
+struct proxy *proxy_parts_exchange_next(struct proxy_parts_exchange *exchange);
+void proxy_parts_exchange_finish(struct proxy_parts_exchange *exchange);
+#endif
 void proxy_addcell_in(struct proxy *p, struct cell *c, int type);
 void proxy_addcell_out(struct proxy *p, struct cell *c, int type);
 void proxy_cells_exchange(struct proxy *proxies, int num_proxies,
@@ -127,7 +137,5 @@ void proxy_tags_exchange(struct proxy *proxies, int num_proxies,
                          struct space *s);
 void proxy_grid_extra_exchange(struct proxy *proxies, int num_proxies,
                                struct space *s);
-void proxy_create_mpi_type(void);
-void proxy_free_mpi_type(void);
 
 #endif /* SWIFT_PROXY_H */

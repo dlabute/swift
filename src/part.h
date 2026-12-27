@@ -25,11 +25,6 @@
 /* Standard headers. */
 #include <stddef.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* Local headers. */
 #include "align.h"
 #include "part_type.h"
@@ -170,20 +165,5 @@ void part_verify_links(struct part *parts, struct gpart *gparts,
                        struct bpart *bparts, size_t nr_parts, size_t nr_gparts,
                        size_t nr_sinks, size_t nr_sparts, size_t nr_bparts,
                        int verbose);
-
-#ifdef WITH_MPI
-/* MPI data type for the particle transfers */
-extern MPI_Datatype part_mpi_type;
-extern MPI_Datatype xpart_mpi_type;
-extern MPI_Datatype gpart_mpi_type;
-extern MPI_Datatype gpart_foreign_mpi_type;
-extern MPI_Datatype gpart_fof_foreign_mpi_type;
-extern MPI_Datatype spart_mpi_type;
-extern MPI_Datatype bpart_mpi_type;
-extern MPI_Datatype sink_mpi_type;
-
-void part_create_mpi_types(void);
-void part_free_mpi_types(void);
-#endif
 
 #endif /* SWIFT_PART_H */

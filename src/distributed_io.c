@@ -22,6 +22,9 @@
 
 #if defined(HAVE_HDF5) && defined(WITH_MPI)
 
+/* MPI headers. */
+#include "smpi.h"
+
 /* Some standard headers. */
 #include <hdf5.h>
 #include <math.h>
@@ -783,8 +786,6 @@ void write_virtual_file(struct engine *e, const char *fileName_base,
  * @param fof Is this a snapshot related to a stand-alone FOF call?
  * @param mpi_rank The rank number of the calling MPI rank.
  * @param mpi_size the number of MPI ranks.
- * @param comm The communicator used by the MPI ranks.
- * @param info The MPI information object.
  *
  * Creates a series of HDF5 output files (1 per MPI node) as a snapshot.
  * Writes the particles contained in the engine.
@@ -795,8 +796,7 @@ void write_output_distributed(struct engine *e,
                               const struct unit_system *internal_units,
                               const struct unit_system *snapshot_units,
                               const int fof, const int mpi_rank,
-                              const int mpi_size, MPI_Comm comm,
-                              MPI_Info info) {
+                              const int mpi_size) {
 
   hid_t h_file = 0, h_grp = 0;
   int numFiles = mpi_size;
@@ -901,7 +901,7 @@ void write_output_distributed(struct engine *e,
   /* Create the directory */
   if (mpi_rank == 0) safe_checkdir(snapshot_subdir_name, /*create=*/1);
   if (mpi_rank == 0) safe_checkdir(dirName, /*create=*/1);
-  MPI_Barrier(comm);
+  smpi_barrier();
 
   /* Do we want to sub-sample any of the arrays */
   int subsample[swift_type_count];
@@ -990,13 +990,12 @@ void write_output_distributed(struct engine *e,
 
   /* Gather the total number of particles to write */
   long long N_total[swift_type_count] = {0};
-  MPI_Allreduce(N, N_total, swift_type_count, MPI_LONG_LONG_INT, MPI_SUM, comm);
+  smpi_allreduce(N, N_total, swift_type_count, SMPI_LONG_LONG, SMPI_SUM);
 
   /* Collect the number of particles written by each rank */
   long long *N_counts =
       (long long *)malloc(mpi_size * swift_type_count * sizeof(long long));
-  MPI_Gather(N, swift_type_count, MPI_LONG_LONG_INT, N_counts, swift_type_count,
-             MPI_LONG_LONG_INT, 0, comm);
+  smpi_gather(N, N_counts, sizeof(N), 0);
 
   /* List what fields to write.
    * Note that we want to want to write a 0-size dataset for some species
@@ -1020,15 +1019,13 @@ void write_output_distributed(struct engine *e,
     }
 
     /* Distribute the OST information. */
-    MPI_Bcast(&ost_infos, sizeof(struct swift_ost_store), MPI_BYTE, 0,
-              MPI_COMM_WORLD);
+    smpi_bcast(&ost_infos, sizeof(ost_infos), 0);
 
     /* Need to make space for the OSTs and copy those locally. If the count is
      * zero this is probably not a lustre mount. */
     if (ost_infos.count > 0) {
       if (e->nodeID != 0) swift_ost_store_alloc(&ost_infos, ost_infos.size);
-      MPI_Bcast(ost_infos.infos, sizeof(struct swift_ost_info) * ost_infos.size,
-                MPI_BYTE, 0, MPI_COMM_WORLD);
+      smpi_bcast(ost_infos.infos, sizeof(*ost_infos.infos) * ost_infos.size, 0);
 
       /* We now know how many OSTs are available, each rank should attempt to
        * use a different one, but overtime we should try not to use the same
@@ -1091,7 +1088,7 @@ void write_output_distributed(struct engine *e,
   /* We write rank 0's hostname so that it is uniform across all files. */
   char systemname[256] = {0};
   if (mpi_rank == 0) sprintf(systemname, "%s", hostname());
-  MPI_Bcast(systemname, 256, MPI_CHAR, 0, comm);
+  smpi_bcast(systemname, sizeof(systemname), 0);
   io_write_attribute_s(h_grp, "System", systemname);
   io_write_attribute(h_grp, "Shift", DOUBLE, e->s->initial_shift, 3);
 
@@ -1561,7 +1558,7 @@ void write_output_distributed(struct engine *e,
                        subsample_fraction);
 
   /* Make sure nobody is allowed to progress until rank 0 is done. */
-  MPI_Barrier(comm);
+  smpi_barrier();
 
   /* Now write the top-level cell structure in the virtual file
    * but this time, it is *not* distributed. i.e. all the offsets are
@@ -1591,9 +1588,11 @@ void write_output_distributed(struct engine *e,
 
   /* We need to recompute the offsets since they are now with respect
    * to a single file. */
-  for (int i = 0; i < swift_type_count; ++i) global_offsets[i] = 0;
-  MPI_Exscan(N, global_offsets, swift_type_count, MPI_LONG_LONG_INT, MPI_SUM,
-             comm);
+  size_t rank_offsets[swift_type_count];
+  for (int i = 0; i < swift_type_count; ++i) rank_offsets[i] = (size_t)N[i];
+  smpi_exscan_sum(rank_offsets, rank_offsets, swift_type_count);
+  for (int i = 0; i < swift_type_count; ++i)
+    global_offsets[i] = (long long)rank_offsets[i];
 
   /* Write the location of the particles in the arrays */
   io_write_cell_offsets(h_grp_cells, e->s->cdim, e->s->dim, e->s->cells_top,
@@ -1615,7 +1614,7 @@ void write_output_distributed(struct engine *e,
   free(N_counts);
 
   /* Make sure nobody is allowed to progress until everyone is done. */
-  MPI_Barrier(comm);
+  smpi_barrier();
 
   e->snapshot_output_count++;
   if (e->snapshot_invoke_stf) e->stf_output_count++;

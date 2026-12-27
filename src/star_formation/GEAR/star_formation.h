@@ -20,6 +20,10 @@
 #ifndef SWIFT_GEAR_STAR_FORMATION_H
 #define SWIFT_GEAR_STAR_FORMATION_H
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Local includes */
 #include "chemistry.h"
 #include "cooling.h"
@@ -585,8 +589,7 @@ star_formation_first_init_stats(struct star_formation *star_form,
 
 #ifdef WITH_MPI
   /* Compute the contribution from the other nodes. */
-  MPI_Allreduce(MPI_IN_PLACE, &avg_mass, 1, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_allreduce(&avg_mass, &avg_mass, 1, SMPI_DOUBLE, SMPI_SUM);
 #endif
 
   star_form->mass_stars =

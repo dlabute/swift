@@ -20,6 +20,10 @@
 /* Config parameters. */
 #include <config.h>
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Some standard headers. */
 #include <stdio.h>
 #include <string.h>
@@ -315,10 +319,8 @@ void lightcone_array_report_memory_use(struct lightcone_array_props *props) {
   long long memuse_min[4];
   long long memuse_max[4];
 #ifdef WITH_MPI
-  MPI_Reduce(memuse_local, memuse_min, 4, MPI_LONG_LONG, MPI_MIN, 0,
-             MPI_COMM_WORLD);
-  MPI_Reduce(memuse_local, memuse_max, 4, MPI_LONG_LONG, MPI_MAX, 0,
-             MPI_COMM_WORLD);
+  smpi_reduce(memuse_local, memuse_min, 4, SMPI_LONG_LONG, SMPI_MIN, 0);
+  smpi_reduce(memuse_local, memuse_max, 4, SMPI_LONG_LONG, SMPI_MAX, 0);
 #else
   for (int i = 0; i < 4; i += 1) {
     memuse_min[i] = memuse_local[i];

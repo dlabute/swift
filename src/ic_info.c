@@ -24,7 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* Local headers */
@@ -120,19 +120,17 @@ void ic_info_struct_broadcast(struct ic_info *ics, int root) {
 
 #ifdef WITH_MPI
 
-  int rank;
-  MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+  const int rank = smpi_get_rank();
 
   /* Broadcast the struct */
-  MPI_Bcast(ics, sizeof(struct ic_info), MPI_BYTE, root, MPI_COMM_WORLD);
+  smpi_bcast(ics, sizeof(*ics), root);
   if (ics->file_image_data) {
 
     /* Allocate file image data on other ranks */
     if (rank != root) ics->file_image_data = malloc(ics->file_image_length);
 
     /* Broadcast the file image data */
-    MPI_Bcast(ics->file_image_data, ics->file_image_length, MPI_BYTE, root,
-              MPI_COMM_WORLD);
+    smpi_bcast(ics->file_image_data, ics->file_image_length, root);
   }
 #endif
 }

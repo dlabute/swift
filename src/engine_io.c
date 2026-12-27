@@ -24,7 +24,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -228,7 +228,7 @@ int engine_dump_restarts(struct engine *e, const int drifted_all,
 #ifdef WITH_MPI
     /* Synchronize this action from rank 0 (ticks may differ between
      * machines). */
-    MPI_Bcast(&dump, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    smpi_bcast(&dump, sizeof(dump), 0);
 #endif
 
     if (dump) {
@@ -263,7 +263,7 @@ int engine_dump_restarts(struct engine *e, const int drifted_all,
                             /*flush_map_updates=*/1, /*flush_particles=*/1,
                             /*end_file=*/1, /*dump_all_shells=*/0);
 #ifdef WITH_MPI
-      MPI_Barrier(MPI_COMM_WORLD);
+      smpi_barrier();
 #endif
 #endif
 
@@ -273,7 +273,7 @@ int engine_dump_restarts(struct engine *e, const int drifted_all,
       /* Make sure all ranks finished writing to avoid having incomplete
        * sets of restart files should the code crash before all the ranks
        * are done */
-      MPI_Barrier(MPI_COMM_WORLD);
+      smpi_barrier();
 
       /* Reallocate freed memory */
       if (e->free_foreign_when_dumping_restart)
@@ -361,25 +361,22 @@ void engine_dump_snapshot(struct engine *e, const int fof) {
 #if defined(HAVE_HDF5)
 #if defined(WITH_MPI)
 
-    MPI_Info info;
-    MPI_Info_create(&info);
-
     if (e->snapshot_distributed) {
-
       write_output_distributed(e, e->internal_units, e->snapshot_units, fof,
-                               e->nodeID, e->nr_nodes, MPI_COMM_WORLD, info);
-
+                               e->nodeID, e->nr_nodes);
     } else {
-
 #if defined(HAVE_PARALLEL_HDF5)
+      MPI_Info info;
+      smpi_check_result(MPI_Info_create(&info), "MPI_Info_create");
       write_output_parallel(e, e->internal_units, e->snapshot_units, fof,
-                            e->nodeID, e->nr_nodes, MPI_COMM_WORLD, info);
+                            e->nodeID, e->nr_nodes, smpi_get_comm_world(),
+                            info);
+      smpi_check_result(MPI_Info_free(&info), "MPI_Info_free");
 #else
       write_output_serial(e, e->internal_units, e->snapshot_units, fof,
-                          e->nodeID, e->nr_nodes, MPI_COMM_WORLD, info);
+                          e->nodeID, e->nr_nodes);
 #endif
     }
-    MPI_Info_free(&info);
 #else
     write_output_single(e, e->internal_units, e->snapshot_units, fof);
 #endif /* WITH_MPI */

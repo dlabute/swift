@@ -29,7 +29,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 /* METIS/ParMETIS headers only used when MPI is also available. */
 #ifdef HAVE_PARMETIS
 #include <parmetis.h>
@@ -484,9 +484,7 @@ void partition_accumulate_sizes(struct space *s, int verbose, double *counts) {
                    space_splitsize, &mapper_data);
 
     /* Get all the counts from all the nodes. */
-    if (MPI_Allreduce(MPI_IN_PLACE, gcounts, s->nr_cells, MPI_DOUBLE, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS)
-      error("Failed to allreduce particle cell gpart weights.");
+    smpi_allreduce(gcounts, gcounts, s->nr_cells, SMPI_DOUBLE, SMPI_SUM);
 
     /* Now we need to sort... */
     double **ptrs = NULL;
@@ -535,9 +533,7 @@ void partition_accumulate_sizes(struct space *s, int verbose, double *counts) {
   /* Merge the counts arrays across all nodes, if needed. Doesn't include any
    * gparts. */
   if (s->nr_parts > 0 || s->nr_sparts > 0) {
-    if (MPI_Allreduce(MPI_IN_PLACE, counts, s->nr_cells, MPI_DOUBLE, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS)
-      error("Failed to allreduce particle cell weights.");
+    smpi_allreduce(counts, counts, s->nr_cells, SMPI_DOUBLE, SMPI_SUM);
   }
 
   /* And merge with gravity counts. */
@@ -697,6 +693,21 @@ void permute_regions(int *newlist, int *oldlist, int nregions, int ncells,
 }
 
 #ifdef HAVE_PARMETIS
+
+static void parmetis_send(SMPIBatch *batch, SMPIMessageContext context,
+                          int rank, int tag, idx_t *data, size_t count) {
+  const SMPIEnvelope envelope = {
+      .peer_rank = rank, .message_tag = tag, .message_context = context};
+  smpi_batch_send(batch, envelope, data, count * sizeof(idx_t));
+}
+
+static void parmetis_recv(SMPIBatch *batch, SMPIMessageContext context,
+                          int rank, int tag, idx_t *data, size_t count) {
+  const SMPIEnvelope envelope = {
+      .peer_rank = rank, .message_tag = tag, .message_context = context};
+  smpi_batch_recv(batch, envelope, data, count * sizeof(idx_t));
+}
+
 /**
  * @brief Partition the given space into a number of connected regions using
  *        ParMETIS.
@@ -738,9 +749,7 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
                              int adaptive, float itr, int *celllist,
                              const int *cell_edge_offsets, int nedges) {
 
-  int res;
-  MPI_Comm comm;
-  MPI_Comm_dup(MPI_COMM_WORLD, &comm);
+  MPI_Comm comm = smpi_get_comm_world();
 
   /* Total number of cells. */
   int ncells = s->nr_cells;
@@ -772,13 +781,8 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
       vtxdist[i + 1] = vtxdist[i] + l;
       k -= l;
     }
-    res = MPI_Bcast((void *)vtxdist, nregions + 1, IDX_T, 0, comm);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to broadcast vtxdist.");
-
-  } else {
-    res = MPI_Bcast((void *)vtxdist, nregions + 1, IDX_T, 0, comm);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to broadcast vtxdist.");
   }
+  smpi_bcast(vtxdist, sizeof(*vtxdist) * (nregions + 1), 0);
 
   /* Number of cells on this node and space for the expected arrays. */
   int nverts = vtxdist[nodeID + 1] - vtxdist[nodeID];
@@ -810,16 +814,11 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
   if ((regionid = (idx_t *)malloc(sizeof(idx_t) * (nverts + 1))) == NULL)
     error("Failed to allocate regionid array");
 
-  /* Prepare MPI requests for the asynchronous communications */
-  MPI_Request *reqs;
-  if ((reqs = (MPI_Request *)malloc(sizeof(MPI_Request) * 5 * nregions)) ==
-      NULL)
-    error("Failed to allocate MPI request list.");
-  for (int k = 0; k < 5 * nregions; k++) reqs[k] = MPI_REQUEST_NULL;
-
-  MPI_Status *stats;
-  if ((stats = (MPI_Status *)malloc(sizeof(MPI_Status) * 5 * nregions)) == NULL)
-    error("Failed to allocate MPI status list.");
+  /* All ranks reuse the same private context across partitioning calls. */
+  static SMPIMessageContext graph_context = NULL;
+  if (graph_context == NULL) graph_context = smpi_create_message_context();
+  SMPIBatch batch = SMPI_BATCH_INITIALIZER;
+  SMPIEnvelope root = {.peer_rank = 0, .message_context = graph_context};
 
   /* Only use one rank to organize everything. */
   if (nodeID == 0) {
@@ -959,38 +958,25 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
         if (refine) memcpy(regionid, full_regionid, sizeof(idx_t) * nvt);
 
       } else {
-        res = MPI_Isend(&full_xadj[j1], nvt + 1, IDX_T, rank, 0, comm,
-                        &reqs[5 * rank + 0]);
-        if (res == MPI_SUCCESS)
-          res = MPI_Isend(&full_adjncy[j2], nedge, IDX_T, rank, 1, comm,
-                          &reqs[5 * rank + 1]);
-        if (res == MPI_SUCCESS && weights_e != NULL)
-          res = MPI_Isend(&full_weights_e[j2], nedge, IDX_T, rank, 2, comm,
-                          &reqs[5 * rank + 2]);
-        if (res == MPI_SUCCESS && weights_v != NULL)
-          res = MPI_Isend(&full_weights_v[j3], nvt, IDX_T, rank, 3, comm,
-                          &reqs[5 * rank + 3]);
-        if (refine && res == MPI_SUCCESS)
-          res = MPI_Isend(&full_regionid[j3], nvt, IDX_T, rank, 4, comm,
-                          &reqs[5 * rank + 4]);
-        if (res != MPI_SUCCESS) mpi_error(res, "Failed to send graph data");
+        parmetis_send(&batch, graph_context, rank, 0, &full_xadj[j1], nvt + 1);
+        parmetis_send(&batch, graph_context, rank, 1, &full_adjncy[j2], nedge);
+        if (weights_e != NULL)
+          parmetis_send(&batch, graph_context, rank, 2, &full_weights_e[j2],
+                        nedge);
+        if (weights_v != NULL)
+          parmetis_send(&batch, graph_context, rank, 3, &full_weights_v[j3],
+                        nvt);
+        if (refine)
+          parmetis_send(&batch, graph_context, rank, 4, &full_regionid[j3],
+                        nvt);
       }
       j1 += nvt + 1;
       j2 += nedge;
       j3 += nvt;
     }
 
-    /* Wait for all sends to complete. */
-    int result;
-    if ((result = MPI_Waitall(5 * nregions, reqs, stats)) != MPI_SUCCESS) {
-      for (int k = 0; k < 5 * nregions; k++) {
-        char buff[MPI_MAX_ERROR_STRING];
-        MPI_Error_string(stats[k].MPI_ERROR, buff, &result);
-        message("send request from source %i, tag %i has error '%s'.",
-                stats[k].MPI_SOURCE, stats[k].MPI_TAG, buff);
-      }
-      error("Failed during waitall sending repartition data.");
-    }
+    /* Keep the full graph alive until all sends complete. */
+    smpi_batch_wait(&batch);
 
     /* Clean up. */
     if (weights_v != NULL) free(full_weights_v);
@@ -1004,8 +990,8 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
   } else {
 
     /* Receive xadj first so we know the exact local edge count. */
-    res = MPI_Recv(xadj, nverts + 1, IDX_T, 0, 0, comm, MPI_STATUS_IGNORE);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to receive xadj data");
+    root.message_tag = 0;
+    smpi_recv_wait(root, xadj, (nverts + 1) * sizeof(idx_t));
 
     const int nedge = xadj[nverts];
     if (nedge != nedge_local)
@@ -1013,27 +999,13 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
             nedge_local);
 
     /* Receive remaining graph data from rank 0. */
-    res = MPI_Irecv(adjncy, nedge, IDX_T, 0, 1, comm, &reqs[0]);
-    if (res == MPI_SUCCESS && weights_e != NULL)
-      res = MPI_Irecv(weights_e, nedge, IDX_T, 0, 2, comm, &reqs[1]);
-    if (res == MPI_SUCCESS && weights_v != NULL)
-      res = MPI_Irecv(weights_v, nverts, IDX_T, 0, 3, comm, &reqs[2]);
-    if (refine && res == MPI_SUCCESS)
-      res += MPI_Irecv((void *)regionid, nverts, IDX_T, 0, 4, comm, &reqs[3]);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to receive graph data");
-
-    /* Wait for posted receives to complete. */
-    const int nreq = 1 + (weights_e != NULL) + (weights_v != NULL) + refine;
-    int result;
-    if ((result = MPI_Waitall(nreq, reqs, stats)) != MPI_SUCCESS) {
-      for (int k = 0; k < nreq; k++) {
-        char buff[MPI_MAX_ERROR_STRING];
-        MPI_Error_string(stats[k].MPI_ERROR, buff, &result);
-        message("recv request from source %i, tag %i has error '%s'.",
-                stats[k].MPI_SOURCE, stats[k].MPI_TAG, buff);
-      }
-      error("Failed during waitall receiving repartition data.");
-    }
+    parmetis_recv(&batch, graph_context, 0, 1, adjncy, nedge);
+    if (weights_e != NULL)
+      parmetis_recv(&batch, graph_context, 0, 2, weights_e, nedge);
+    if (weights_v != NULL)
+      parmetis_recv(&batch, graph_context, 0, 3, weights_v, nverts);
+    if (refine) parmetis_recv(&batch, graph_context, 0, 4, regionid, nverts);
+    smpi_batch_wait(&batch);
   }
 
   /* Set up the tpwgts array. This is just 1/nregions. */
@@ -1114,21 +1086,10 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
     free(best_regionid);
   }
 
-  /* Need to gather all the regionid arrays from the ranks. */
-  for (int k = 0; k < nregions; k++) reqs[k] = MPI_REQUEST_NULL;
-
+  /* Gather the region IDs on rank zero. */
   if (nodeID != 0) {
-
-    /* Send our regions to node 0. */
-    res = MPI_Isend(regionid, vtxdist[nodeID + 1] - vtxdist[nodeID], IDX_T, 0,
-                    1, comm, &reqs[0]);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to send new regionids");
-
-    /* Wait for send to complete. */
-    int err;
-    if ((err = MPI_Wait(reqs, stats)) != MPI_SUCCESS) {
-      mpi_error(err, "Failed during wait sending regionids.");
-    }
+    root.message_tag = 1;
+    smpi_send_wait(root, regionid, nverts * sizeof(idx_t));
 
   } else {
 
@@ -1143,22 +1104,10 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
     /* Receive from other ranks. */
     for (int rank = 1, j = nvt; rank < nregions; rank++) {
       nvt = vtxdist[rank + 1] - vtxdist[rank];
-      res = MPI_Irecv((void *)&remoteids[j], nvt, IDX_T, rank, 1, comm,
-                      &reqs[rank]);
-      if (res != MPI_SUCCESS) mpi_error(res, "Failed to receive new regionids");
+      parmetis_recv(&batch, graph_context, rank, 1, &remoteids[j], nvt);
       j += nvt;
     }
-
-    int err;
-    if ((err = MPI_Waitall(nregions, reqs, stats)) != MPI_SUCCESS) {
-      for (int k = 0; k < 5; k++) {
-        char buff[MPI_MAX_ERROR_STRING];
-        MPI_Error_string(stats[k].MPI_ERROR, buff, &err);
-        message("recv request from source %i, tag %i has error '%s'.",
-                stats[k].MPI_SOURCE, stats[k].MPI_TAG, buff);
-      }
-      error("Failed during waitall receiving regionid data.");
-    }
+    smpi_batch_wait(&batch);
 
     /* Copy: idx_t -> int. */
     int *newcelllist = NULL;
@@ -1212,12 +1161,9 @@ void partition_pick_parmetis(int nodeID, struct space *s, int nregions,
   }
 
   /* And everyone gets a copy. */
-  res = MPI_Bcast(celllist, s->nr_cells, MPI_INT, 0, MPI_COMM_WORLD);
-  if (res != MPI_SUCCESS) mpi_error(res, "Failed to broadcast new celllist");
+  smpi_bcast(celllist, sizeof(*celllist) * s->nr_cells, 0);
 
   /* Clean up. */
-  free(reqs);
-  free(stats);
   if (weights_v != NULL) free(weights_v);
   if (weights_e != NULL) swift_free("partition_edge_weights_local", weights_e);
   free(vtxdist);
@@ -1391,8 +1337,7 @@ void partition_pick_metis(int nodeID, struct space *s, int nregions,
   }
 
   /* Calculations all done, now everyone gets a copy. */
-  int res = MPI_Bcast(celllist, ncells, MPI_INT, 0, MPI_COMM_WORLD);
-  if (res != MPI_SUCCESS) mpi_error(res, "Failed to broadcast new celllist");
+  smpi_bcast(celllist, sizeof(*celllist) * ncells, 0);
 }
 
 #endif

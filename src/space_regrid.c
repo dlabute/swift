@@ -22,6 +22,10 @@
 /* Config parameters. */
 #include <config.h>
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* This object's header. */
 #include "space.h"
 
@@ -109,9 +113,7 @@ void space_regrid(struct space *s, int verbose) {
 #ifdef WITH_MPI
   {
     float buff;
-    if (MPI_Allreduce(&h_max, &buff, 1, MPI_FLOAT, MPI_MAX, MPI_COMM_WORLD) !=
-        MPI_SUCCESS)
-      error("Failed to aggregate the rebuild flag across nodes.");
+    smpi_allreduce(&h_max, &buff, 1, SMPI_FLOAT, SMPI_MAX);
     h_max = buff;
   }
 #endif

@@ -43,7 +43,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 /* METIS/ParMETIS headers only used when MPI is also available. */
 #ifdef HAVE_PARMETIS
 #include <parmetis.h>
@@ -241,9 +241,7 @@ static void partition_uniform_vector(int nr_nodes, struct space *s) {
     pick_vector(s->cdim, nr_nodes, samplecells);
   }
 
-  int res = MPI_Bcast(samplecells, nr_nodes * 3, MPI_INT, 0, MPI_COMM_WORLD);
-  if (res != MPI_SUCCESS)
-    mpi_error(res, "Failed to bcast the partition sample cells.");
+  smpi_bcast(samplecells, sizeof(*samplecells) * nr_nodes * 3, 0);
 
   split_vector(s->cells_top, s->cdim, nr_nodes, samplecells);
   free(samplecells);

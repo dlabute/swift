@@ -23,7 +23,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #ifdef HAVE_METIS
 #include <metis.h>
 #endif
@@ -248,8 +248,7 @@ const char *compiler_version(void) {
 }
 
 /**
- * @brief return the MPI version, runtime if possible otherwise that used when
- *        built.
+ * @brief Return a short description of the MPI runtime.
  *
  * @result description of the MPI version.
  */
@@ -257,35 +256,15 @@ const char *mpi_version(void) {
   static char version[80] = {0};
 
 #ifdef WITH_MPI
-  int std_version, std_subversion;
-
-/* Check that the library implements the version string routine */
-#ifdef MPI_MAX_LIBRARY_VERSION_STRING
-  static char lib_version[MPI_MAX_LIBRARY_VERSION_STRING] = {0};
-  int len;
-  MPI_Get_library_version(lib_version, &len);
-
-  /* Find first \n and truncate string to this length, can get many lines from
-   * some MPIs (MPICH). */
-  char *ptr = strchr(lib_version, '\n');
+  /* Shorten a local copy for the greeting and output metadata. */
+  char lib_version[61];
+  snprintf(lib_version, sizeof(lib_version), "%.60s", smpi_get_library_version());
+  lib_version[strcspn(lib_version, "\n")] = '\0';
+  char *ptr = strrchr(lib_version, ',');
   if (ptr != NULL) *ptr = '\0';
 
-  /* Also arbitrarily truncate to keep down to one line, Open MPI,
-   * check for last comma and keep to ~60 chars max. */
-  strcpy(lib_version + 60, "...");
-  ptr = strrchr(lib_version, ',');
-  if (ptr != NULL) *ptr = '\0';
-
-#else
-  /* Use autoconf guessed value. */
-  static char lib_version[60] = {0};
-  snprintf(lib_version, 60, "%.60s", SWIFT_MPI_LIBRARY);
-#endif
-
-  /* Numeric version. */
-  MPI_Get_version(&std_version, &std_subversion);
-  snprintf(version, 80, "%.60s (MPI std v%i.%i)", lib_version, std_version,
-           std_subversion);
+  snprintf(version, sizeof(version), "%s (MPI std v%i.%i)", lib_version,
+           smpi_get_version_major(), smpi_get_version_minor());
 #else
   sprintf(version, "Code was not compiled with MPI support");
 #endif

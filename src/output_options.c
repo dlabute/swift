@@ -24,7 +24,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -73,8 +73,7 @@ void output_options_init(struct swift_params *parameter_file, int mpi_rank,
   }
 
 #ifdef WITH_MPI
-  MPI_Bcast(select_output, sizeof(struct swift_params), MPI_BYTE, 0,
-            MPI_COMM_WORLD);
+  smpi_bcast(select_output, sizeof(*select_output), 0);
 #endif
 
   output_options->select_output = select_output;

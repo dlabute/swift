@@ -33,11 +33,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* Switch off timers. */
 #ifdef TIMER
 #undef TIMER

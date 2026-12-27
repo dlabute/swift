@@ -22,7 +22,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -64,31 +64,9 @@ struct mpicollectgroup1 {
 #endif
 };
 
-/* Forward declarations. */
-static void mpicollect_create_MPI_type(void);
-
-/**
- * @brief MPI datatype for the #mpicollectgroup1 structure.
- */
-static MPI_Datatype mpicollectgroup1_type;
-
-/**
- * @brief MPI operator to reduce #mpicollectgroup1 structures.
- */
-static MPI_Op mpicollectgroup1_reduce_op;
-
+static void mpicollectgroup1_reduce(const void *input, void *inout,
+                                    size_t count);
 #endif
-
-/**
- * @brief Perform any once only initialisations. Must be called once.
- */
-void collectgroup_init(void) {
-
-#ifdef WITH_MPI
-  /* Initialise the MPI types. */
-  mpicollect_create_MPI_type();
-#endif
-}
 
 /**
  * @brief Apply the collectgroup1 values to the engine by copying all the
@@ -302,9 +280,8 @@ void collectgroup1_reduce(struct collectgroup1 *grp1) {
 #endif
 
   struct mpicollectgroup1 mpigrp12;
-  if (MPI_Allreduce(&mpigrp11, &mpigrp12, 1, mpicollectgroup1_type,
-                    mpicollectgroup1_reduce_op, MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to reduce mpicollection1.");
+  smpi_allreduce_custom(&mpigrp11, &mpigrp12, 1, sizeof(mpigrp11),
+                        mpicollectgroup1_reduce);
 
   /* And update. */
   grp1->updated = mpigrp12.updated;
@@ -428,34 +405,12 @@ static void doreduce1(struct mpicollectgroup1 *mpigrp11,
 #endif
 }
 
-/**
- * @brief MPI reduce operator for #mpicollectgroup1 structures.
- */
-static void mpicollectgroup1_reduce(void *in, void *inout, int *len,
-                                    MPI_Datatype *datatype) {
+/* Combine each pair of end-of-step records. */
+static void mpicollectgroup1_reduce(const void *input, void *inout,
+                                    size_t count) {
+  const struct mpicollectgroup1 *in = input;
+  struct mpicollectgroup1 *out = inout;
 
-  for (int i = 0; i < *len; ++i)
-    doreduce1(&((struct mpicollectgroup1 *)inout)[i],
-              &((const struct mpicollectgroup1 *)in)[i]);
-}
-
-/**
- * @brief Registers any MPI collection types and reduction functions.
- */
-static void mpicollect_create_MPI_type(void) {
-
-  if (MPI_Type_contiguous(sizeof(struct mpicollectgroup1), MPI_BYTE,
-                          &mpicollectgroup1_type) != MPI_SUCCESS ||
-      MPI_Type_commit(&mpicollectgroup1_type) != MPI_SUCCESS) {
-    error("Failed to create MPI type for mpicollection1.");
-  }
-
-  /* Create the reduction operation */
-  MPI_Op_create(mpicollectgroup1_reduce, 1, &mpicollectgroup1_reduce_op);
-}
-
-void mpicollect_free_MPI_type(void) {
-  MPI_Type_free(&mpicollectgroup1_type);
-  MPI_Op_free(&mpicollectgroup1_reduce_op);
+  for (size_t i = 0; i < count; ++i) doreduce1(&out[i], &in[i]);
 }
 #endif

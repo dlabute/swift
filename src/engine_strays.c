@@ -24,7 +24,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -32,13 +32,6 @@
 
 /* Local headers. */
 #include "proxy.h"
-
-#ifdef WITH_MPI
-/* Number of particle types to wait for after launching the proxies. We have
-   parts, xparts, gparts, sparts, bparts and sinks to exchange, hence 6 types.
- */
-#define MPI_REQUEST_NUMBER_PARTICLE_TYPES 6
-#endif
 
 /**
  * @brief Exchange straying particles with other nodes.
@@ -303,29 +296,9 @@ void engine_exchange_strays(
 #endif
   }
 
-  /* Launch the proxies. */
-  MPI_Request reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * engine_maxproxies];
-  MPI_Request reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * engine_maxproxies];
-  for (int k = 0; k < e->nr_proxies; k++) {
-    proxy_parts_exchange_first(&e->proxies[k]);
-    reqs_in[k] = e->proxies[k].req_parts_count_in;
-    reqs_out[k] = e->proxies[k].req_parts_count_out;
-  }
-
-  /* Wait for each count to come in and start the recv. */
-  for (int k = 0; k < e->nr_proxies; k++) {
-    int pid = MPI_UNDEFINED;
-    if (MPI_Waitany(e->nr_proxies, reqs_in, &pid, MPI_STATUS_IGNORE) !=
-            MPI_SUCCESS ||
-        pid == MPI_UNDEFINED)
-      error("MPI_Waitany failed.");
-    // message( "request from proxy %i has arrived." , pid );
-    proxy_parts_exchange_second(&e->proxies[pid]);
-  }
-
-  /* Wait for all the sends to have finished too. */
-  if (MPI_Waitall(e->nr_proxies, reqs_out, MPI_STATUSES_IGNORE) != MPI_SUCCESS)
-    error("MPI_Waitall on sends failed.");
+  /* Start the transfers and wait for the counts needed to resize the arrays. */
+  struct proxy_parts_exchange exchange = {.sends = SMPI_BATCH_INITIALIZER};
+  proxy_parts_exchange_start(&exchange, e->proxies, e->nr_proxies);
 
   /* Count the total number of incoming particles and make sure we have
      enough space to accommodate them. */
@@ -453,211 +426,102 @@ void engine_exchange_strays(
     }
   }
 
-  /* Collect the requests for the particle data from the proxies. */
-  int nr_in = 0, nr_out = 0;
-  for (int k = 0; k < e->nr_proxies; k++) {
-    if (e->proxies[k].nr_parts_in > 0) {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k] =
-          e->proxies[k].req_parts_in;
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 1] =
-          e->proxies[k].req_xparts_in;
-      nr_in += 2;
-    } else {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k] =
-          reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 1] = MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_gparts_in > 0) {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 2] =
-          e->proxies[k].req_gparts_in;
-      nr_in += 1;
-    } else {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 2] = MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_sparts_in > 0) {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 3] =
-          e->proxies[k].req_sparts_in;
-      nr_in += 1;
-    } else {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 3] = MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_bparts_in > 0) {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 4] =
-          e->proxies[k].req_bparts_in;
-      nr_in += 1;
-    } else {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 4] = MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_sinks_in > 0) {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 5] =
-          e->proxies[k].req_sinks_in;
-      nr_in += 1;
-    } else {
-      reqs_in[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 5] = MPI_REQUEST_NULL;
-    }
-
-    if (e->proxies[k].nr_parts_out > 0) {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k] =
-          e->proxies[k].req_parts_out;
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 1] =
-          e->proxies[k].req_xparts_out;
-      nr_out += 2;
-    } else {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k] =
-          reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 1] =
-              MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_gparts_out > 0) {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 2] =
-          e->proxies[k].req_gparts_out;
-      nr_out += 1;
-    } else {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 2] = MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_sparts_out > 0) {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 3] =
-          e->proxies[k].req_sparts_out;
-      nr_out += 1;
-    } else {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 3] = MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_bparts_out > 0) {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 4] =
-          e->proxies[k].req_bparts_out;
-      nr_out += 1;
-    } else {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 4] = MPI_REQUEST_NULL;
-    }
-    if (e->proxies[k].nr_sinks_out > 0) {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 5] =
-          e->proxies[k].req_sinks_out;
-      nr_out += 1;
-    } else {
-      reqs_out[MPI_REQUEST_NUMBER_PARTICLE_TYPES * k + 5] = MPI_REQUEST_NULL;
-    }
-  }
-
-  /* Wait for each part array to come in and collect the new
-     parts from the proxies. */
+  /* Collect each proxy as soon as all its particle buffers are ready. */
   int count_parts = 0, count_gparts = 0, count_sparts = 0, count_bparts = 0,
       count_sinks = 0;
-  for (int k = 0; k < nr_in; k++) {
-    int err, pid;
-    if ((err = MPI_Waitany(MPI_REQUEST_NUMBER_PARTICLE_TYPES * e->nr_proxies,
-                           reqs_in, &pid, MPI_STATUS_IGNORE)) != MPI_SUCCESS) {
-      char buff[MPI_MAX_ERROR_STRING];
-      int res;
-      MPI_Error_string(err, buff, &res);
-      error("MPI_Waitany failed (%s).", buff);
-    }
-    if (pid == MPI_UNDEFINED) break;
-    // message( "request from proxy %i has arrived." , pid /
-    // MPI_REQUEST_NUMBER_PARTICLE_TYPES );
-    pid = MPI_REQUEST_NUMBER_PARTICLE_TYPES *
-          (pid / MPI_REQUEST_NUMBER_PARTICLE_TYPES);
-
-    /* If all the requests for a given proxy have arrived... */
-    if (reqs_in[pid + 0] == MPI_REQUEST_NULL &&
-        reqs_in[pid + 1] == MPI_REQUEST_NULL &&
-        reqs_in[pid + 2] == MPI_REQUEST_NULL &&
-        reqs_in[pid + 3] == MPI_REQUEST_NULL &&
-        reqs_in[pid + 4] == MPI_REQUEST_NULL &&
-        reqs_in[pid + 5] == MPI_REQUEST_NULL) {
-      /* Copy the particle data to the part/xpart/gpart arrays. */
-      struct proxy *prox = &e->proxies[pid / MPI_REQUEST_NUMBER_PARTICLE_TYPES];
-      memcpy(&s->parts[offset_parts + count_parts], prox->parts_in,
-             sizeof(struct part) * prox->nr_parts_in);
-      memcpy(&s->xparts[offset_parts + count_parts], prox->xparts_in,
-             sizeof(struct xpart) * prox->nr_parts_in);
-      memcpy(&s->gparts[offset_gparts + count_gparts], prox->gparts_in,
-             sizeof(struct gpart) * prox->nr_gparts_in);
-      memcpy(&s->sparts[offset_sparts + count_sparts], prox->sparts_in,
-             sizeof(struct spart) * prox->nr_sparts_in);
-      memcpy(&s->bparts[offset_bparts + count_bparts], prox->bparts_in,
-             sizeof(struct bpart) * prox->nr_bparts_in);
-      memcpy(&s->sinks[offset_sinks + count_sinks], prox->sinks_in,
-             sizeof(struct sink) * prox->nr_sinks_in);
+  struct proxy *prox;
+  while ((prox = proxy_parts_exchange_next(&exchange)) != NULL) {
+    /* Copy the particle data to the part/xpart/gpart arrays. */
+    memcpy(&s->parts[offset_parts + count_parts], prox->parts_in,
+           sizeof(struct part) * prox->nr_parts_in);
+    memcpy(&s->xparts[offset_parts + count_parts], prox->xparts_in,
+           sizeof(struct xpart) * prox->nr_parts_in);
+    memcpy(&s->gparts[offset_gparts + count_gparts], prox->gparts_in,
+           sizeof(struct gpart) * prox->nr_gparts_in);
+    memcpy(&s->sparts[offset_sparts + count_sparts], prox->sparts_in,
+           sizeof(struct spart) * prox->nr_sparts_in);
+    memcpy(&s->bparts[offset_bparts + count_bparts], prox->bparts_in,
+           sizeof(struct bpart) * prox->nr_bparts_in);
+    memcpy(&s->sinks[offset_sinks + count_sinks], prox->sinks_in,
+           sizeof(struct sink) * prox->nr_sinks_in);
 
 #ifdef WITH_CSDS
-      if (e->policy & engine_policy_csds) {
-        struct part *parts = &s->parts[offset_parts + count_parts];
-        struct xpart *xparts = &s->xparts[offset_parts + count_parts];
-        struct spart *sparts = &s->sparts[offset_sparts + count_sparts];
-        struct gpart *gparts = &s->gparts[offset_gparts + count_gparts];
+    if (e->policy & engine_policy_csds) {
+      struct part *parts = &s->parts[offset_parts + count_parts];
+      struct xpart *xparts = &s->xparts[offset_parts + count_parts];
+      struct spart *sparts = &s->sparts[offset_sparts + count_sparts];
+      struct gpart *gparts = &s->gparts[offset_gparts + count_gparts];
 
-        /* Log the gas particles */
-        csds_log_parts(e->csds, parts, xparts, prox->nr_parts_in, e,
-                       /* log_all_fields */ 1, csds_flag_mpi_enter,
-                       prox->nodeID);
+      /* Log the gas particles */
+      csds_log_parts(e->csds, parts, xparts, prox->nr_parts_in, e,
+                     /* log_all_fields */ 1, csds_flag_mpi_enter,
+                     prox->nodeID);
 
-        /* Log the stellar particles */
-        csds_log_sparts(e->csds, sparts, prox->nr_sparts_in, e,
-                        /* log_all_fields */ 1, csds_flag_mpi_enter,
-                        prox->nodeID);
+      /* Log the stellar particles */
+      csds_log_sparts(e->csds, sparts, prox->nr_sparts_in, e,
+                      /* log_all_fields */ 1, csds_flag_mpi_enter,
+                      prox->nodeID);
 
-        /* Log the gparts */
-        csds_log_gparts(e->csds, gparts, prox->nr_gparts_in, e,
-                        /* log_all_fields */ 1, csds_flag_mpi_enter,
-                        prox->nodeID);
+      /* Log the gparts */
+      csds_log_gparts(e->csds, gparts, prox->nr_gparts_in, e,
+                      /* log_all_fields */ 1, csds_flag_mpi_enter,
+                      prox->nodeID);
 
-        /* Log the bparts */
-        if (prox->nr_bparts_in > 0) {
-          error("TODO");
-        }
-
-        /* Log the sinks */
-        if (prox->nr_sinks_in > 0) {
-          /* Not implemented yet */
-          error("TODO");
-        }
-      }
-#endif
-      /* for (int k = offset; k < offset + count; k++)
-         message(
-            "received particle %lli, x=[%.3e %.3e %.3e], h=%.3e, from node %i.",
-            s->parts[k].id, s->parts[k].x[0], s->parts[k].x[1],
-            s->parts[k].x[2], s->parts[k].h, p->nodeID); */
-
-      /* Re-link the gparts. */
-      for (int kk = 0; kk < prox->nr_gparts_in; kk++) {
-        struct gpart *gp = &s->gparts[offset_gparts + count_gparts + kk];
-
-        if (gp->type == swift_type_gas) {
-          struct part *p =
-              &s->parts[offset_parts + count_parts - gp->id_or_neg_offset];
-          gp->id_or_neg_offset = s->parts - p;
-          p->gpart = gp;
-        } else if (gp->type == swift_type_stars) {
-          struct spart *sp =
-              &s->sparts[offset_sparts + count_sparts - gp->id_or_neg_offset];
-          gp->id_or_neg_offset = s->sparts - sp;
-          sp->gpart = gp;
-        } else if (gp->type == swift_type_black_hole) {
-          struct bpart *bp =
-              &s->bparts[offset_bparts + count_bparts - gp->id_or_neg_offset];
-          gp->id_or_neg_offset = s->bparts - bp;
-          bp->gpart = gp;
-        } else if (gp->type == swift_type_sink) {
-          struct sink *sink =
-              &s->sinks[offset_sinks + count_sinks - gp->id_or_neg_offset];
-          gp->id_or_neg_offset = s->sinks - sink;
-          sink->gpart = gp;
-        }
+      /* Log the bparts */
+      if (prox->nr_bparts_in > 0) {
+        error("TODO");
       }
 
-      /* Advance the counters. */
-      count_parts += prox->nr_parts_in;
-      count_gparts += prox->nr_gparts_in;
-      count_sparts += prox->nr_sparts_in;
-      count_bparts += prox->nr_bparts_in;
-      count_sinks += prox->nr_sinks_in;
+      /* Log the sinks */
+      if (prox->nr_sinks_in > 0) {
+        /* Not implemented yet */
+        error("TODO");
+      }
     }
+#endif
+    /* for (int k = offset; k < offset + count; k++)
+       message(
+          "received particle %lli, x=[%.3e %.3e %.3e], h=%.3e, from node %i.",
+          s->parts[k].id, s->parts[k].x[0], s->parts[k].x[1],
+          s->parts[k].x[2], s->parts[k].h, p->nodeID); */
+
+    /* Re-link the gparts. */
+    for (int kk = 0; kk < prox->nr_gparts_in; kk++) {
+      struct gpart *gp = &s->gparts[offset_gparts + count_gparts + kk];
+
+      if (gp->type == swift_type_gas) {
+        struct part *p =
+            &s->parts[offset_parts + count_parts - gp->id_or_neg_offset];
+        gp->id_or_neg_offset = s->parts - p;
+        p->gpart = gp;
+      } else if (gp->type == swift_type_stars) {
+        struct spart *sp =
+            &s->sparts[offset_sparts + count_sparts - gp->id_or_neg_offset];
+        gp->id_or_neg_offset = s->sparts - sp;
+        sp->gpart = gp;
+      } else if (gp->type == swift_type_black_hole) {
+        struct bpart *bp =
+            &s->bparts[offset_bparts + count_bparts - gp->id_or_neg_offset];
+        gp->id_or_neg_offset = s->bparts - bp;
+        bp->gpart = gp;
+      } else if (gp->type == swift_type_sink) {
+        struct sink *sink =
+            &s->sinks[offset_sinks + count_sinks - gp->id_or_neg_offset];
+        gp->id_or_neg_offset = s->sinks - sink;
+        sink->gpart = gp;
+      }
+    }
+
+    /* Advance the counters. */
+    count_parts += prox->nr_parts_in;
+    count_gparts += prox->nr_gparts_in;
+    count_sparts += prox->nr_sparts_in;
+    count_bparts += prox->nr_bparts_in;
+    count_sinks += prox->nr_sinks_in;
   }
 
-  /* Wait for all the sends to have finished too. */
-  if (nr_out > 0)
-    if (MPI_Waitall(MPI_REQUEST_NUMBER_PARTICLE_TYPES * e->nr_proxies, reqs_out,
-                    MPI_STATUSES_IGNORE) != MPI_SUCCESS)
-      error("MPI_Waitall on sends failed.");
+  /* Keep the outgoing buffers valid until every send completes. */
+  proxy_parts_exchange_finish(&exchange);
 
   /* Free the proxy memory */
   for (int k = 0; k < e->nr_proxies; k++) {

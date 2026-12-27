@@ -22,6 +22,11 @@
 /* Config parameters. */
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* This object's header. */
 #include "engine.h"
 
@@ -29,6 +34,7 @@
 #include "memswap.h"
 
 #ifdef WITH_MPI
+
 /**
  * Do the exchange of one type of particles with all the other nodes.
  *
@@ -40,7 +46,6 @@
  *                     exchanges have completed.
  * @param sizeofparts sizeof the particle struct.
  * @param alignsize the memory alignment required for this particle type.
- * @param mpi_type the MPI_Datatype for these particles.
  * @param nr_nodes the number of nodes to exchange with.
  * @param nodeID the id of this node.
  * @param syncredist whether to use slower more memory friendly synchronous
@@ -51,8 +56,8 @@
  */
 static void *engine_do_redistribute(const char *label, int *counts, char *parts,
                                     size_t new_nr_parts, size_t sizeofparts,
-                                    size_t alignsize, MPI_Datatype mpi_type,
-                                    int nr_nodes, int nodeID, int syncredist) {
+                                    size_t alignsize, int nr_nodes, int nodeID,
+                                    int syncredist) {
 
   /* Allocate a new particle array with some extra margin */
   char *parts_new = NULL;
@@ -63,18 +68,17 @@ static void *engine_do_redistribute(const char *label, int *counts, char *parts,
 
   if (syncredist) {
 
-    /* Slow synchronous redistribute,. */
+    SMPIEnvelope envelope = {.message_context = NULL};
     size_t offset_send = 0, offset_recv = 0;
 
     /* Only send and receive only "chunk" particles per request.
      * Fixing the message size to 2GB. */
     const int chunk = INT_MAX / sizeofparts;
-    int res = 0;
     for (int k = 0; k < nr_nodes; k++) {
       int kk = k;
 
       /* Rank 0 decides the index of sending node */
-      MPI_Bcast(&kk, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      smpi_bcast(&kk, sizeof(kk), 0);
 
       int ind_recv = kk * nr_nodes + nodeID;
 
@@ -101,12 +105,10 @@ static void *engine_do_redistribute(const char *label, int *counts, char *parts,
                 size_t sendc = min(chunk, counts[ind_send] - i);
                 size_t sendo = offset_send + i;
 
-                res = MPI_Send(&parts[sendo * sizeofparts], sendc, mpi_type, j,
-                               n, MPI_COMM_WORLD);
-                if (res != MPI_SUCCESS) {
-                  mpi_error(res, "Failed to send parts to node %i from %i.", j,
-                            nodeID);
-                }
+                envelope.peer_rank = j;
+                envelope.message_tag = n;
+                smpi_send_wait(envelope, &parts[sendo * sizeofparts],
+                               sendc * sizeofparts);
                 i += sendc;
               }
               offset_send += counts[ind_send];
@@ -121,13 +123,10 @@ static void *engine_do_redistribute(const char *label, int *counts, char *parts,
             size_t recvc = min(chunk, counts[ind_recv] - i);
             size_t recvo = offset_recv + i;
 
-            MPI_Status status;
-            res = MPI_Recv(&parts_new[recvo * sizeofparts], recvc, mpi_type, kk,
-                           n, MPI_COMM_WORLD, &status);
-            if (res != MPI_SUCCESS) {
-              mpi_error(res, "Failed to recv of parts from node %i to %i.", kk,
-                        nodeID);
-            }
+            envelope.peer_rank = kk;
+            envelope.message_tag = n;
+            smpi_recv_wait(envelope, &parts_new[recvo * sizeofparts],
+                           recvc * sizeofparts);
             i += recvc;
           }
           offset_recv += counts[ind_recv];
@@ -136,101 +135,46 @@ static void *engine_do_redistribute(const char *label, int *counts, char *parts,
     }
 
   } else {
-    /* Asynchronous redistribute, can take a lot of memory. */
-
-    /* Prepare MPI requests for the asynchronous communications */
-    MPI_Request *reqs;
-    if ((reqs = (MPI_Request *)malloc(sizeof(MPI_Request) * 2 * nr_nodes)) ==
-        NULL)
-      error("Failed to allocate MPI request list.");
-
-    /* Only send and receive only "chunk" particles per request. So we need to
-     * loop as many times as necessary here. Make 2Gb/sizeofparts so we only
-     * send 2Gb packets. */
+    /* Exchange one chunk per peer and direction in each batch. */
+    SMPIBatch batch = SMPI_BATCH_INITIALIZER;
     const int chunk = INT_MAX / sizeofparts;
-    int sent = 0;
-    int recvd = 0;
-
-    int activenodes = 1;
-    while (activenodes) {
-
-      for (int k = 0; k < 2 * nr_nodes; k++) reqs[k] = MPI_REQUEST_NULL;
-
-      /* Emit the sends and recvs for the data. */
-      size_t offset_send = sent;
-      size_t offset_recv = recvd;
-      activenodes = 0;
-
+    for (size_t start = 0;; start += chunk) {
+      size_t offset_send = start, offset_recv = start;
+      int more = 0;
       for (int k = 0; k < nr_nodes; k++) {
-
-        /* Indices in the count arrays of the node of interest */
         const int ind_send = nodeID * nr_nodes + k;
         const int ind_recv = k * nr_nodes + nodeID;
+        const size_t send_count = counts[ind_send];
+        const size_t recv_count = counts[ind_recv];
+        const size_t sending =
+            send_count > start ? min((size_t)chunk, send_count - start) : 0;
+        const size_t receiving =
+            recv_count > start ? min((size_t)chunk, recv_count - start) : 0;
+        if (send_count > start + sending || recv_count > start + receiving)
+          more = 1;
 
-        /* Are we sending any data this loop? */
-        int sending = counts[ind_send] - sent;
-        if (sending > 0) {
-          activenodes++;
-          if (sending > chunk) sending = chunk;
-
-          /* If the send and receive is local then just copy. */
-          if (k == nodeID) {
-            int receiving = counts[ind_recv] - recvd;
-            if (receiving > chunk) receiving = chunk;
+        if (k == nodeID) {
+          if (sending != 0)
             memcpy(&parts_new[offset_recv * sizeofparts],
-                   &parts[offset_send * sizeofparts], sizeofparts * receiving);
-          } else {
-            /* Otherwise send it. */
-            int res =
-                MPI_Isend(&parts[offset_send * sizeofparts], sending, mpi_type,
-                          k, ind_send, MPI_COMM_WORLD, &reqs[2 * k + 0]);
-            if (res != MPI_SUCCESS)
-              mpi_error(res, "Failed to isend parts to node %i.", k);
-          }
+                   &parts[offset_send * sizeofparts], sizeofparts * sending);
+        } else if (sending || receiving) {
+          const SMPIEnvelope out = {.peer_rank = k, .message_tag = ind_send};
+          const SMPIEnvelope in = {.peer_rank = k, .message_tag = ind_recv};
+          if (receiving)
+            smpi_batch_recv(&batch, in, &parts_new[offset_recv * sizeofparts],
+                            receiving * sizeofparts);
+          if (sending)
+            smpi_batch_send(&batch, out, &parts[offset_send * sizeofparts],
+                            sending * sizeofparts);
         }
 
-        /* If we're sending to this node, then move past it to next. */
-        if (counts[ind_send] > 0) offset_send += counts[ind_send];
-
-        /* Are we receiving any data from this node? Note already done if coming
-         * from this node. */
-        if (k != nodeID) {
-          int receiving = counts[ind_recv] - recvd;
-          if (receiving > 0) {
-            activenodes++;
-            if (receiving > chunk) receiving = chunk;
-            int res = MPI_Irecv(&parts_new[offset_recv * sizeofparts],
-                                receiving, mpi_type, k, ind_recv,
-                                MPI_COMM_WORLD, &reqs[2 * k + 1]);
-            if (res != MPI_SUCCESS)
-              mpi_error(res, "Failed to emit irecv of parts from node %i.", k);
-          }
-        }
-
-        /* If we're receiving from this node, then move past it to next. */
-        if (counts[ind_recv] > 0) offset_recv += counts[ind_recv];
+        offset_send += send_count;
+        offset_recv += recv_count;
       }
 
-      /* Wait for all the sends and recvs to tumble in. */
-      MPI_Status stats[2 * nr_nodes];
-      int res;
-      if ((res = MPI_Waitall(2 * nr_nodes, reqs, stats)) != MPI_SUCCESS) {
-        for (int k = 0; k < 2 * nr_nodes; k++) {
-          char buff[MPI_MAX_ERROR_STRING];
-          MPI_Error_string(stats[k].MPI_ERROR, buff, &res);
-          message("request from source %i, tag %i has error '%s'.",
-                  stats[k].MPI_SOURCE, stats[k].MPI_TAG, buff);
-        }
-        error("Failed during waitall for part data.");
-      }
-
-      /* Move to next chunks. */
-      sent += chunk;
-      recvd += chunk;
+      smpi_batch_wait(&batch);
+      if (!more) break;
     }
-
-    /* Free temps. */
-    free(reqs);
   }
 
   /* And return new memory. */
@@ -1034,29 +978,24 @@ void engine_redistribute(struct engine *e) {
   swift_free("g_dest", g_dest);
 
   /* Get all the counts from all the nodes. */
-  if (MPI_Allreduce(MPI_IN_PLACE, counts, nr_nodes * nr_nodes, MPI_INT, MPI_SUM,
-                    MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to allreduce particle transfer counts.");
+  smpi_allreduce(counts, counts, (size_t)nr_nodes * nr_nodes, SMPI_INT,
+                 SMPI_SUM);
 
   /* Get all the g_counts from all the nodes. */
-  if (MPI_Allreduce(MPI_IN_PLACE, g_counts, nr_nodes * nr_nodes, MPI_INT,
-                    MPI_SUM, MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to allreduce gparticle transfer counts.");
+  smpi_allreduce(g_counts, g_counts, (size_t)nr_nodes * nr_nodes, SMPI_INT,
+                 SMPI_SUM);
 
   /* Get all the s_counts from all the nodes. */
-  if (MPI_Allreduce(MPI_IN_PLACE, s_counts, nr_nodes * nr_nodes, MPI_INT,
-                    MPI_SUM, MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to allreduce sparticle transfer counts.");
+  smpi_allreduce(s_counts, s_counts, (size_t)nr_nodes * nr_nodes, SMPI_INT,
+                 SMPI_SUM);
 
   /* Get all the b_counts from all the nodes. */
-  if (MPI_Allreduce(MPI_IN_PLACE, b_counts, nr_nodes * nr_nodes, MPI_INT,
-                    MPI_SUM, MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to allreduce bparticle transfer counts.");
+  smpi_allreduce(b_counts, b_counts, (size_t)nr_nodes * nr_nodes, SMPI_INT,
+                 SMPI_SUM);
 
   /* Get all the sink_counts from all the nodes. */
-  if (MPI_Allreduce(MPI_IN_PLACE, sink_counts, nr_nodes * nr_nodes, MPI_INT,
-                    MPI_SUM, MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to allreduce sink particle transfer counts.");
+  smpi_allreduce(sink_counts, sink_counts, (size_t)nr_nodes * nr_nodes,
+                 SMPI_INT, SMPI_SUM);
 
   /* Report how many particles will be moved. */
   if (e->verbose) {
@@ -1182,7 +1121,7 @@ void engine_redistribute(struct engine *e) {
   /* SPH particles. */
   void *new_parts = engine_do_redistribute(
       "parts", counts, (char *)s->parts, nr_parts_new, sizeof(struct part),
-      part_align, part_mpi_type, nr_nodes, nodeID, e->syncredist);
+      part_align, nr_nodes, nodeID, e->syncredist);
   swift_free("parts", s->parts);
   s->parts = (struct part *)new_parts;
   s->nr_parts = nr_parts_new;
@@ -1191,35 +1130,32 @@ void engine_redistribute(struct engine *e) {
   /* Extra SPH particle properties. */
   new_parts = engine_do_redistribute(
       "xparts", counts, (char *)s->xparts, nr_parts_new, sizeof(struct xpart),
-      xpart_align, xpart_mpi_type, nr_nodes, nodeID, e->syncredist);
+      xpart_align, nr_nodes, nodeID, e->syncredist);
   swift_free("xparts", s->xparts);
   s->xparts = (struct xpart *)new_parts;
 
   /* Gravity particles. */
-  new_parts =
-      engine_do_redistribute("gparts", g_counts, (char *)s->gparts,
-                             nr_gparts_new, sizeof(struct gpart), gpart_align,
-                             gpart_mpi_type, nr_nodes, nodeID, e->syncredist);
+  new_parts = engine_do_redistribute(
+      "gparts", g_counts, (char *)s->gparts, nr_gparts_new,
+      sizeof(struct gpart), gpart_align, nr_nodes, nodeID, e->syncredist);
   swift_free("gparts", s->gparts);
   s->gparts = (struct gpart *)new_parts;
   s->nr_gparts = nr_gparts_new;
   s->size_gparts = engine_redistribute_alloc_margin * nr_gparts_new;
 
   /* Star particles. */
-  new_parts =
-      engine_do_redistribute("sparts", s_counts, (char *)s->sparts,
-                             nr_sparts_new, sizeof(struct spart), spart_align,
-                             spart_mpi_type, nr_nodes, nodeID, e->syncredist);
+  new_parts = engine_do_redistribute(
+      "sparts", s_counts, (char *)s->sparts, nr_sparts_new,
+      sizeof(struct spart), spart_align, nr_nodes, nodeID, e->syncredist);
   swift_free("sparts", s->sparts);
   s->sparts = (struct spart *)new_parts;
   s->nr_sparts = nr_sparts_new;
   s->size_sparts = engine_redistribute_alloc_margin * nr_sparts_new;
 
   /* Black holes particles. */
-  new_parts =
-      engine_do_redistribute("bparts", b_counts, (char *)s->bparts,
-                             nr_bparts_new, sizeof(struct bpart), bpart_align,
-                             bpart_mpi_type, nr_nodes, nodeID, e->syncredist);
+  new_parts = engine_do_redistribute(
+      "bparts", b_counts, (char *)s->bparts, nr_bparts_new,
+      sizeof(struct bpart), bpart_align, nr_nodes, nodeID, e->syncredist);
   swift_free("bparts", s->bparts);
   s->bparts = (struct bpart *)new_parts;
   s->nr_bparts = nr_bparts_new;
@@ -1228,7 +1164,7 @@ void engine_redistribute(struct engine *e) {
   /* Sink particles. */
   new_parts = engine_do_redistribute(
       "sinks", sink_counts, (char *)s->sinks, nr_sinks_new, sizeof(struct sink),
-      sink_align, sink_mpi_type, nr_nodes, nodeID, e->syncredist);
+      sink_align, nr_nodes, nodeID, e->syncredist);
   swift_free("sinks", s->sinks);
   s->sinks = (struct sink *)new_parts;
   s->nr_sinks = nr_sinks_new;

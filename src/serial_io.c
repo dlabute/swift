@@ -26,7 +26,7 @@
 /* Some standard headers. */
 #include <hdf5.h>
 #include <math.h>
-#include <mpi.h>
+#include "smpi.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -541,8 +541,6 @@ void write_array_serial(const struct engine *e, hid_t grp, char *fileName,
  * @param a The current value of the scale-factor.
  * @param mpi_rank The MPI rank of this node
  * @param mpi_size The number of MPI ranks
- * @param comm The MPI communicator
- * @param info The MPI information object
  * @param n_threads The number of threads to use for local operations.
  * @param dry_run If 1, don't read the particle. Only allocates the arrays.
  * @param remap_ids Are we ignoring the ICs' IDs and remapping them to [1, N[ ?
@@ -567,9 +565,9 @@ void read_ic_serial(char *fileName, const struct unit_system *internal_units,
                     const int with_stars, const int with_black_holes,
                     const int with_cosmology, const int cleanup_h,
                     const int cleanup_sqrt_a, double h, double a,
-                    const int mpi_rank, int mpi_size, MPI_Comm comm,
-                    MPI_Info info, const int n_threads, const int dry_run,
-                    const int remap_ids, struct ic_info *ics_metadata) {
+                    const int mpi_rank, int mpi_size, const int n_threads,
+                    const int dry_run, const int remap_ids,
+                    struct ic_info *ics_metadata) {
 
   hid_t h_file = 0, h_grp = 0;
   /* GADGET has only cubic boxes (in cosmological mode) */
@@ -719,10 +717,10 @@ void read_ic_serial(char *fileName, const struct unit_system *internal_units,
         units_conversion_factor(ic_units, internal_units, UNIT_CONV_LENGTH);
 
   /* Now need to broadcast that information to all ranks. */
-  MPI_Bcast(flag_entropy, 1, MPI_INT, 0, comm);
-  MPI_Bcast(N_total, swift_type_count, MPI_LONG_LONG_INT, 0, comm);
-  MPI_Bcast(dim, 3, MPI_DOUBLE, 0, comm);
-  MPI_Bcast(ic_units, sizeof(struct unit_system), MPI_BYTE, 0, comm);
+  smpi_bcast(flag_entropy, sizeof(*flag_entropy), 0);
+  smpi_bcast(N_total, sizeof(N_total), 0);
+  smpi_bcast(dim, 3 * sizeof(*dim), 0);
+  smpi_bcast(ic_units, sizeof(*ic_units), 0);
   ic_info_struct_broadcast(ics_metadata, 0);
 
   /* Divide the particles among the tasks. */
@@ -917,8 +915,8 @@ void read_ic_serial(char *fileName, const struct unit_system *internal_units,
       H5Pclose(h_props);
     }
 
-    /* Wait for the read of the reading to complete */
-    MPI_Barrier(comm);
+    /* Wait for this rank to finish reading before the next rank starts. */
+    smpi_barrier();
   }
 
   /* If we are remapping ParticleIDs later, start by setting them to 1. */
@@ -981,8 +979,6 @@ void read_ic_serial(char *fileName, const struct unit_system *internal_units,
  * @param fof Is this a snapshot related to a stand-alone FOF call?
  * @param mpi_rank The MPI rank of this node.
  * @param mpi_size The number of MPI ranks.
- * @param comm The MPI communicator.
- * @param info The MPI information object
  *
  * Creates an HDF5 output file and writes the particles contained
  * in the engine. If such a file already exists, it is erased and replaced
@@ -995,8 +991,8 @@ void read_ic_serial(char *fileName, const struct unit_system *internal_units,
 void write_output_serial(struct engine *e,
                          const struct unit_system *internal_units,
                          const struct unit_system *snapshot_units,
-                         const int fof, const int mpi_rank, const int mpi_size,
-                         MPI_Comm comm, MPI_Info info) {
+                         const int fof, const int mpi_rank,
+                         const int mpi_size) {
 
   hid_t h_file = 0, h_grp = 0, h_props = 0;
   int numFiles = 1;
@@ -1159,13 +1155,16 @@ void write_output_serial(struct engine *e,
       Ngas_written,   Ndm_written,         Ndm_background, Nsinks_written,
       Nstars_written, Nblackholes_written, Ndm_neutrino};
   long long N_total[swift_type_count] = {0};
-  long long offset[swift_type_count] = {0};
-  MPI_Exscan(N, offset, swift_type_count, MPI_LONG_LONG_INT, MPI_SUM, comm);
-  for (int ptype = 0; ptype < swift_type_count; ++ptype)
-    N_total[ptype] = offset[ptype] + N[ptype];
+  size_t rank_offsets[swift_type_count];
+  smpi_exscan_sum(N, rank_offsets, swift_type_count);
+  long long offset[swift_type_count];
+  for (int ptype = 0; ptype < swift_type_count; ++ptype) {
+    offset[ptype] = (long long)rank_offsets[ptype];
+    N_total[ptype] = offset[ptype] + (long long)N[ptype];
+  }
 
   /* The last rank now has the correct N_total. Let's broadcast from there */
-  MPI_Bcast(N_total, swift_type_count, MPI_LONG_LONG_INT, mpi_size - 1, comm);
+  smpi_bcast(N_total, sizeof(N_total), mpi_size - 1);
 
   /* List what fields to write.
    * Note that we want to want to write a 0-size dataset for some species
@@ -1760,8 +1759,8 @@ void write_output_serial(struct engine *e,
       H5Pclose(h_props);
     }
 
-    /* Wait for the read of the reading to complete */
-    MPI_Barrier(comm);
+    /* Wait for this rank to finish writing before the next rank starts. */
+    smpi_barrier();
   }
 
   /* Write footer of LXMF file descriptor */
