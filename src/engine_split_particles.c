@@ -451,7 +451,7 @@ void engine_split_gas_particles(struct engine *e) {
   struct data_split data_split = {
       e,          mass_threshold,    generate_random_ids, &k_parts,
       &k_gparts,  offset_id,         &local_count_id,
-      /*lock=*/0, extra_split_logger};
+      .extra_split_logger = extra_split_logger};
   lock_init(&data_split.lock);
 
   threadpool_map(&e->threadpool, engine_split_gas_particle_split_mapper,
