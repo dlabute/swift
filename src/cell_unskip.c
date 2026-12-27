@@ -1357,6 +1357,154 @@ void cell_activate_subcell_sinks_tasks(struct cell *ci, struct cell *cj,
 }
 
 /**
+ * @brief The cells on which cell_activate_subcell_grav_tasks() set an unskip
+ * flag during the current unskip, so that the flags can be cleared at its end
+ * without walking the trees.
+ */
+struct cell_grav_unskip_list {
+
+  /*! The cells */
+  struct cell **cells;
+
+  /*! Number of cells that fit in the list */
+  long long size;
+
+  /*! Number of cells in the list */
+  long long count;
+};
+
+/**
+ * @brief Allocate an empty list of cells with a gravity unskip flag.
+ */
+struct cell_grav_unskip_list *cell_grav_unskip_list_new(void) {
+
+  struct cell_grav_unskip_list *list = (struct cell_grav_unskip_list *)calloc(
+      1, sizeof(struct cell_grav_unskip_list));
+
+  if (list == NULL) {
+    error("Failed to allocate the list of cells with unskip flags.");
+  }
+
+  return list;
+}
+
+/**
+ * @brief Free a list of cells with a gravity unskip flag.
+ *
+ * @param list The list.
+ */
+void cell_grav_unskip_list_free(struct cell_grav_unskip_list *list) {
+
+  if (list == NULL) return;
+
+  free(list->cells);
+  free(list);
+}
+
+/**
+ * @brief Make sure the list of cells with a gravity unskip flag can hold all
+ * the cells of the space.
+ *
+ * Must be called before the unskip, when the list is empty.
+ *
+ * @param s The #space.
+ */
+void cell_grav_unskip_list_reserve(struct space *s) {
+
+  struct cell_grav_unskip_list *list = s->grav_unskip_flagged;
+
+#ifdef SWIFT_DEBUG_CHECKS
+  if (list->count != 0)
+    error("The list of cells with unskip flags is not empty.");
+#endif
+
+  if (list->size >= s->tot_cells) return;
+
+  /* Leave some room for the growth of the number of cells */
+  const long long new_size = 1.2 * s->tot_cells;
+
+  free(list->cells);
+  list->cells = (struct cell **)malloc(new_size * sizeof(struct cell *));
+  if (list->cells == NULL) {
+    error("Failed to allocate the list of cells with unskip flags.");
+  }
+  list->size = new_size;
+}
+
+/**
+ * @brief Set one of the gravity unskip flags of a cell and record the cell
+ * the first time one of these flags is set on it.
+ *
+ * @param c The #cell.
+ * @param flag The flag (cell_flag_unskip_self_grav_processed or
+ * cell_flag_unskip_pair_grav_processed).
+ * @param list The list of cells with a gravity unskip flag.
+ */
+static void cell_set_grav_unskip_flag(struct cell *c, const uint32_t flag,
+                                      struct cell_grav_unskip_list *list) {
+
+  const uint32_t both = cell_flag_unskip_self_grav_processed |
+                        cell_flag_unskip_pair_grav_processed;
+
+  /* Was one of the flags already set (i.e. is the cell already listed)? */
+  const uint32_t old = atomic_or(&c->flags, flag);
+  if (old & both) return;
+
+  /* Get a slot in the list */
+  const long long ind = atomic_inc(&list->count);
+
+  if (ind >= list->size) {
+    error("Too many cells with a gravity unskip flag (%lld, list size %lld).",
+          ind + 1, list->size);
+  }
+
+  /* Add the cell with flags to the list */
+  list->cells[ind] = c;
+}
+
+/**
+ * @brief Clear the gravity unskip flags of a range of the list of flagged
+ * cells (threadpool mapper).
+ */
+static void cell_clear_grav_unskip_flags_mapper(void *map_data,
+                                                int num_elements,
+                                                void *extra_data) {
+
+  struct cell **cells = (struct cell **)map_data;
+
+  for (int k = 0; k < num_elements; k++) {
+    cell_clear_flag(cells[k], cell_flag_unskip_self_grav_processed |
+                                  cell_flag_unskip_pair_grav_processed);
+  }
+}
+
+/**
+ * @brief Clear the gravity unskip flags set by
+ * cell_activate_subcell_grav_tasks() during the unskip that just ended.
+ *
+ * Must be called after all the threads are done with the unskip.
+ *
+ * @param s The #space.
+ * @param tp The #threadpool to use.
+ */
+void cell_clear_grav_unskip_flags(struct space *s, struct threadpool *tp) {
+
+  struct cell_grav_unskip_list *list = s->grav_unskip_flagged;
+  const long long count = list->count;
+  if (count == 0) return;
+
+  /* Only use the threads when there is enough work */
+  if (count > 10000)
+    threadpool_map(tp, cell_clear_grav_unskip_flags_mapper, list->cells,
+                   (int)count, sizeof(struct cell *),
+                   threadpool_auto_chunk_size, NULL);
+  else
+    cell_clear_grav_unskip_flags_mapper(list->cells, (int)count, NULL);
+
+  list->count = 0;
+}
+
+/**
  * @brief Traverse a sub-cell task and activate the gravity drift tasks that
  * are required by a self gravity task.
  *
@@ -1404,7 +1552,8 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
     }
 
     /* Flag the cell has having been treated */
-    cell_set_flag(ci, cell_flag_unskip_self_grav_processed);
+    cell_set_grav_unskip_flag(ci, cell_flag_unskip_self_grav_processed,
+                              sp->grav_unskip_flagged);
 
     /* And also return that information */
     return 1;
@@ -1426,15 +1575,9 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
     if (!do_ci && !do_cj) return 0;
     if (ci->grav.count == 0 || cj->grav.count == 0) return 0;
 
-    /* Atomically drift the multipole in ci */
-    lock_lock(&ci->grav.mlock);
-    if (ci->grav.ti_old_multipole < e->ti_current) cell_drift_multipole(ci, e);
-    if (lock_unlock(&ci->grav.mlock) != 0) error("Impossible to unlock m-pole");
-
-    /* Atomically drift the multipole in cj */
-    lock_lock(&cj->grav.mlock);
-    if (cj->grav.ti_old_multipole < e->ti_current) cell_drift_multipole(cj, e);
-    if (lock_unlock(&cj->grav.mlock) != 0) error("Impossible to unlock m-pole");
+    /* Atomically drift the multipoles in ci and cj if needs be */
+    cell_drift_multipole_if_needed(ci, e);
+    cell_drift_multipole_if_needed(cj, e);
 
     /* Can we use multipoles ? */
     if (cell_can_use_pair_mm(ci, cj, e, sp, /*use_rebuild_data=*/0,
@@ -1450,8 +1593,10 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
       /* Activate the drifts if the cells are local. */
       if (cell_is_active_gravity(ci, e) || cell_is_active_gravity(cj, e)) {
 
-        cell_set_flag(ci, cell_flag_unskip_pair_grav_processed);
-        cell_set_flag(cj, cell_flag_unskip_pair_grav_processed);
+        cell_set_grav_unskip_flag(ci, cell_flag_unskip_pair_grav_processed,
+                                  sp->grav_unskip_flagged);
+        cell_set_grav_unskip_flag(cj, cell_flag_unskip_pair_grav_processed,
+                                  sp->grav_unskip_flagged);
 
         if (ci->nodeID == nodeID) cell_activate_drift_gpart(ci, s);
         if (cj->nodeID == nodeID) cell_activate_drift_gpart(cj, s);
@@ -1495,7 +1640,8 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
 
           /* Flag the cells as being fully processed. */
           if (cell_done) {
-            cell_set_flag(ci, cell_flag_unskip_pair_grav_processed);
+            cell_set_grav_unskip_flag(ci, cell_flag_unskip_pair_grav_processed,
+                                      sp->grav_unskip_flagged);
           }
 
           return cell_done;
@@ -1516,7 +1662,8 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
 
           /* Flag the cells as being fully processed. */
           if (cell_done) {
-            cell_set_flag(cj, cell_flag_unskip_pair_grav_processed);
+            cell_set_grav_unskip_flag(cj, cell_flag_unskip_pair_grav_processed,
+                                      sp->grav_unskip_flagged);
           }
 
           return cell_done;
@@ -1546,7 +1693,8 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
 
           /* Flag the cells as being fully processed. */
           if (cell_done) {
-            cell_set_flag(cj, cell_flag_unskip_pair_grav_processed);
+            cell_set_grav_unskip_flag(cj, cell_flag_unskip_pair_grav_processed,
+                                      sp->grav_unskip_flagged);
           }
 
           return cell_done;
@@ -1567,7 +1715,8 @@ int cell_activate_subcell_grav_tasks(struct cell *restrict ci,
 
           /* Flag the cells as being done. */
           if (cell_done) {
-            cell_set_flag(ci, cell_flag_unskip_pair_grav_processed);
+            cell_set_grav_unskip_flag(ci, cell_flag_unskip_pair_grav_processed,
+                                      sp->grav_unskip_flagged);
           }
 
           return cell_done;
@@ -2004,7 +2153,11 @@ int cell_unskip_hydro_tasks(struct cell *c, struct scheduler *s) {
     if (c->csds != NULL) scheduler_activate(s, c->csds);
 #endif
 
-    if (c->top->hydro.star_formation != NULL) {
+    /* Activate the star formation task of the top-level cell and the drifts
+     * of its stars.
+     * Note: since this involves a tree walk, we only do it once. */
+    if (c->top->hydro.star_formation != NULL &&
+        !task_is_activated(c->top->hydro.star_formation)) {
       cell_activate_star_formation_tasks(c->top, s, with_feedback);
       cell_activate_super_spart_drifts(c->top, s);
     }
@@ -2045,126 +2198,132 @@ int cell_unskip_hydro_tasks(struct cell *c, struct scheduler *s) {
 }
 
 /**
- * @brief Un-skips all the gravity tasks associated with a given cell and checks
- * if the space needs to be rebuilt.
+ * @brief Un-skips one of the gravity tasks (c->grav.grav) of a cell.
+ *
+ * This is the body of the loop over the tasks of cell_unskip_gravity_tasks().
+ * It only depends on the task and can be called concurrently for different
+ * tasks of the same cell.
+ *
+ * @param t The #task.
+ * @param s The #scheduler.
+ */
+void cell_unskip_gravity_task(struct task *t, struct scheduler *s) {
+  struct engine *e = s->space->e;
+  const int nodeID = e->nodeID;
+
+#ifdef WITH_MPI
+  const int with_star_formation = e->policy & engine_policy_star_formation;
+#endif
+
+  struct cell *ci = t->ci;
+  struct cell *cj = t->cj;
+  const int ci_active = cell_is_active_gravity(ci, e);
+  const int cj_active = (cj != NULL) ? cell_is_active_gravity(cj, e) : 0;
+#ifdef WITH_MPI
+  const int ci_nodeID = ci->nodeID;
+  const int cj_nodeID = (cj != NULL) ? cj->nodeID : -1;
+#else
+  const int ci_nodeID = nodeID;
+  const int cj_nodeID = nodeID;
+#endif
+
+  /* Only activate tasks that involve a local active cell. */
+  if ((ci_active && ci_nodeID == nodeID) ||
+      (cj_active && cj_nodeID == nodeID)) {
+    scheduler_activate(s, t);
+
+    /* Set the drifting flags */
+    if (t->type == task_type_self && t->subtype == task_subtype_external_grav) {
+      cell_activate_subcell_external_grav_tasks(ci, s);
+    } else if (t->type == task_type_self && t->subtype == task_subtype_grav) {
+      cell_activate_subcell_grav_tasks(ci, NULL, s);
+    } else if (t->type == task_type_pair) {
+      cell_activate_subcell_grav_tasks(ci, cj, s);
+    } else if (t->type == task_type_grav_mm) {
+#ifdef SWIFT_DEBUG_CHECKS
+      error("Incorrectly linked M-M task!");
+#endif
+    }
+  }
+
+  if (t->type == task_type_pair) {
+#ifdef WITH_MPI
+    /* Activate the send/recv tasks. */
+    if (ci_nodeID != nodeID) {
+      /* If the local cell is active, receive data from the foreign cell. */
+      if (cj_active)
+        scheduler_activate_recv(s, ci->mpi.recv, task_subtype_gpart);
+
+      /* Is the foreign cell active and will need stuff from us? */
+      if (ci_active) {
+
+        scheduler_activate_pack(s, cj->mpi.pack, task_subtype_gpart, ci_nodeID);
+
+        scheduler_activate_send(s, cj->mpi.send, task_subtype_gpart, ci_nodeID);
+
+        /* Drift the cell which will be sent at the level at which it is
+           sent, i.e. drift the cell specified in the send task (l->t)
+           itself. */
+        cell_activate_drift_gpart(cj, s);
+      }
+
+      /* Propagating new star counts? */
+      if (with_star_formation) {
+        if (ci_active && ci->hydro.count > 0) {
+          scheduler_activate_recv(s, ci->mpi.recv, task_subtype_grav_counts);
+        }
+        if (cj_active && cj->hydro.count > 0) {
+          scheduler_activate_send(s, cj->mpi.send, task_subtype_grav_counts,
+                                  ci_nodeID);
+        }
+      }
+
+    } else if (cj_nodeID != nodeID) {
+      /* If the local cell is active, receive data from the foreign cell. */
+      if (ci_active)
+        scheduler_activate_recv(s, cj->mpi.recv, task_subtype_gpart);
+
+      /* Is the foreign cell active and will need stuff from us? */
+      if (cj_active) {
+
+        scheduler_activate_pack(s, ci->mpi.pack, task_subtype_gpart, cj_nodeID);
+
+        scheduler_activate_send(s, ci->mpi.send, task_subtype_gpart, cj_nodeID);
+
+        /* Drift the cell which will be sent at the level at which it is
+           sent, i.e. drift the cell specified in the send task (l->t)
+           itself. */
+        cell_activate_drift_gpart(ci, s);
+      }
+
+      /* Propagating new star counts? */
+      if (with_star_formation) {
+        if (cj_active && cj->hydro.count > 0) {
+          scheduler_activate_recv(s, cj->mpi.recv, task_subtype_grav_counts);
+        }
+        if (ci_active && ci->hydro.count > 0) {
+          scheduler_activate_send(s, ci->mpi.send, task_subtype_grav_counts,
+                                  cj_nodeID);
+        }
+      }
+    }
+#endif
+  }
+}
+
+/**
+ * @brief Un-skips the gravity tasks of a cell other than its c->grav.grav
+ * ones (M-M tasks and the tasks of the cell itself).
  *
  * @param c the #cell.
  * @param s the #scheduler.
  *
  * @return 1 If the space needs rebuilding. 0 otherwise.
  */
-int cell_unskip_gravity_tasks(struct cell *c, struct scheduler *s) {
+int cell_unskip_gravity_tasks_others(struct cell *c, struct scheduler *s) {
   struct engine *e = s->space->e;
   const int nodeID = e->nodeID;
   int rebuild = 0;
-
-#ifdef WITH_MPI
-  const int with_star_formation = e->policy & engine_policy_star_formation;
-#endif
-
-  /* Un-skip the gravity tasks involved with this cell. */
-  for (struct link *l = c->grav.grav; l != NULL; l = l->next) {
-    struct task *t = l->t;
-    struct cell *ci = t->ci;
-    struct cell *cj = t->cj;
-    const int ci_active = cell_is_active_gravity(ci, e);
-    const int cj_active = (cj != NULL) ? cell_is_active_gravity(cj, e) : 0;
-#ifdef WITH_MPI
-    const int ci_nodeID = ci->nodeID;
-    const int cj_nodeID = (cj != NULL) ? cj->nodeID : -1;
-#else
-    const int ci_nodeID = nodeID;
-    const int cj_nodeID = nodeID;
-#endif
-
-    /* Only activate tasks that involve a local active cell. */
-    if ((ci_active && ci_nodeID == nodeID) ||
-        (cj_active && cj_nodeID == nodeID)) {
-      scheduler_activate(s, t);
-
-      /* Set the drifting flags */
-      if (t->type == task_type_self &&
-          t->subtype == task_subtype_external_grav) {
-        cell_activate_subcell_external_grav_tasks(ci, s);
-      } else if (t->type == task_type_self && t->subtype == task_subtype_grav) {
-        cell_activate_subcell_grav_tasks(ci, NULL, s);
-      } else if (t->type == task_type_pair) {
-        cell_activate_subcell_grav_tasks(ci, cj, s);
-      } else if (t->type == task_type_grav_mm) {
-#ifdef SWIFT_DEBUG_CHECKS
-        error("Incorrectly linked M-M task!");
-#endif
-      }
-    }
-
-    if (t->type == task_type_pair) {
-#ifdef WITH_MPI
-      /* Activate the send/recv tasks. */
-      if (ci_nodeID != nodeID) {
-        /* If the local cell is active, receive data from the foreign cell. */
-        if (cj_active)
-          scheduler_activate_recv(s, ci->mpi.recv, task_subtype_gpart);
-
-        /* Is the foreign cell active and will need stuff from us? */
-        if (ci_active) {
-
-          scheduler_activate_pack(s, cj->mpi.pack, task_subtype_gpart,
-                                  ci_nodeID);
-
-          scheduler_activate_send(s, cj->mpi.send, task_subtype_gpart,
-                                  ci_nodeID);
-
-          /* Drift the cell which will be sent at the level at which it is
-             sent, i.e. drift the cell specified in the send task (l->t)
-             itself. */
-          cell_activate_drift_gpart(cj, s);
-        }
-
-        /* Propagating new star counts? */
-        if (with_star_formation) {
-          if (ci_active && ci->hydro.count > 0) {
-            scheduler_activate_recv(s, ci->mpi.recv, task_subtype_grav_counts);
-          }
-          if (cj_active && cj->hydro.count > 0) {
-            scheduler_activate_send(s, cj->mpi.send, task_subtype_grav_counts,
-                                    ci_nodeID);
-          }
-        }
-
-      } else if (cj_nodeID != nodeID) {
-        /* If the local cell is active, receive data from the foreign cell. */
-        if (ci_active)
-          scheduler_activate_recv(s, cj->mpi.recv, task_subtype_gpart);
-
-        /* Is the foreign cell active and will need stuff from us? */
-        if (cj_active) {
-
-          scheduler_activate_pack(s, ci->mpi.pack, task_subtype_gpart,
-                                  cj_nodeID);
-
-          scheduler_activate_send(s, ci->mpi.send, task_subtype_gpart,
-                                  cj_nodeID);
-
-          /* Drift the cell which will be sent at the level at which it is
-             sent, i.e. drift the cell specified in the send task (l->t)
-             itself. */
-          cell_activate_drift_gpart(ci, s);
-        }
-
-        /* Propagating new star counts? */
-        if (with_star_formation) {
-          if (cj_active && cj->hydro.count > 0) {
-            scheduler_activate_recv(s, cj->mpi.recv, task_subtype_grav_counts);
-          }
-          if (ci_active && ci->hydro.count > 0) {
-            scheduler_activate_send(s, ci->mpi.send, task_subtype_grav_counts,
-                                    cj_nodeID);
-          }
-        }
-      }
-#endif
-    }
-  }
 
   for (struct link *l = c->grav.mm; l != NULL; l = l->next) {
     struct task *t = l->t;
@@ -2212,6 +2371,25 @@ int cell_unskip_gravity_tasks(struct cell *c, struct scheduler *s) {
   }
 
   return rebuild;
+}
+
+/**
+ * @brief Un-skips all the gravity tasks associated with a given cell and checks
+ * if the space needs to be rebuilt.
+ *
+ * @param c the #cell.
+ * @param s the #scheduler.
+ *
+ * @return 1 If the space needs rebuilding. 0 otherwise.
+ */
+int cell_unskip_gravity_tasks(struct cell *c, struct scheduler *s) {
+
+  /* Un-skip the gravity tasks involved with this cell. */
+  for (struct link *l = c->grav.grav; l != NULL; l = l->next)
+    cell_unskip_gravity_task(l->t, s);
+
+  /* And the other ones */
+  return cell_unskip_gravity_tasks_others(c, s);
 }
 
 /**

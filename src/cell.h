@@ -55,6 +55,8 @@
 struct engine;
 struct scheduler;
 struct replication_list;
+struct threadpool;
+struct cell_grav_unskip_list;
 
 /* Max tag size set to 2^29 to take into account some MPI implementations
  * that use 2^31 as the upper bound on MPI tags and the fact that
@@ -623,6 +625,8 @@ int cell_unskip_rt_tasks(struct cell *c, struct scheduler *s,
                          const int sub_cycle);
 int cell_unskip_black_holes_tasks(struct cell *c, struct scheduler *s);
 int cell_unskip_gravity_tasks(struct cell *c, struct scheduler *s);
+void cell_unskip_gravity_task(struct task *t, struct scheduler *s);
+int cell_unskip_gravity_tasks_others(struct cell *c, struct scheduler *s);
 void cell_drift_part(struct cell *c, const struct engine *e, int force,
                      const int init_particles,
                      struct replication_list *replication_list_in);
@@ -638,6 +642,7 @@ void cell_drift_bpart(struct cell *c, const struct engine *e, int force,
                       const int init_particles,
                       struct replication_list *replication_list);
 void cell_drift_multipole(struct cell *c, const struct engine *e);
+void cell_drift_multipole_if_needed(struct cell *c, const struct engine *e);
 void cell_drift_all_multipoles(struct cell *c, const struct engine *e);
 void cell_init_part(struct cell *c, const struct engine *e);
 void cell_init_gpart(struct cell *c, const struct engine *e);
@@ -659,6 +664,10 @@ void cell_activate_subcell_hydro_tasks(struct cell *ci, struct cell *cj,
                                        const int with_timestep_limiter);
 int cell_activate_subcell_grav_tasks(struct cell *ci, struct cell *cj,
                                      struct scheduler *s);
+struct cell_grav_unskip_list *cell_grav_unskip_list_new(void);
+void cell_grav_unskip_list_free(struct cell_grav_unskip_list *list);
+void cell_grav_unskip_list_reserve(struct space *s);
+void cell_clear_grav_unskip_flags(struct space *s, struct threadpool *tp);
 void cell_activate_subcell_stars_tasks(struct cell *ci, struct cell *cj,
                                        struct scheduler *s,
                                        const int with_star_formation,
@@ -742,6 +751,17 @@ int cell_can_use_mesh(struct engine *e, const struct cell *ci,
 int cell_cant_use_mesh_anymore(struct engine *e, const struct cell *ci,
                                const struct cell *cj);
 void cell_check_grav_mesh_pairs(struct cell *c, struct engine *e);
+
+/*! Function receiving the pieces of cell_check_grav_mesh_pairs_split() */
+typedef void (*cell_check_grav_mesh_pairs_add_fn)(void *data, struct cell *ci,
+                                                  struct cell *cj,
+                                                  const int leaf);
+void cell_check_grav_mesh_pairs_split(struct cell *c, struct engine *e,
+                                      const long long target,
+                                      cell_check_grav_mesh_pairs_add_fn add,
+                                      void *data);
+void cell_check_grav_mesh_pairs_piece(struct cell *ci, struct cell *cj,
+                                      const int leaf, struct engine *e);
 
 /**
  * @brief Does a #cell contain no particle at all.
