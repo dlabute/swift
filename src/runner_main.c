@@ -151,31 +151,22 @@ void *runner_main(void *data) {
   swift_likwid_marker_start_region("runner_main");
 #endif
   /* Main loop. */
-  while (1) {
-
-    /* Wait at the barrier. */
-    engine_barrier(e);
-
-    /* Can we go home yet? */
-    if (e->step_props & engine_step_prop_done) break;
-
-    /* Re-set the pointer to the previous task, as there is none. */
+  {
     struct task *t = NULL;
-    struct task *prev = NULL;
 
-    /* Loop while there are tasks... */
-    while (1) {
+    /* Loop until the scheduler shuts down. */
+    while (!sched->shutdown) {
 
       /* If there's no old task, try to get a new one. */
       if (t == NULL) {
 
         /* Get the task. */
         TIMER_TIC
-        t = scheduler_gettask(sched, r->qid, prev);
+        t = scheduler_gettask(sched, r->qid);
         TIMER_TOC(timer_gettask);
 
         /* Did I get anything? */
-        if (t == NULL) break;
+        if (t == NULL) continue;
       }
 
       /* Get the cells. */
@@ -589,7 +580,6 @@ void *runner_main(void *data) {
 #endif
 
       /* We're done with this task, see if we get a next one. */
-      prev = t;
       t = scheduler_done(sched, t);
 
     } /* main loop. */

@@ -24,6 +24,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
+#include <float.h>
 
 /* This object's header. */
 #include "queue.h"
@@ -31,71 +33,8 @@
 /* Local headers. */
 #include "atomic.h"
 #include "error.h"
-#include "memswap.h"
 
-/**
- * @brief Push the task at the given index up the heap until it is either at the
- * top or smaller than its parent.
- *
- * @param q The task #queue.
- * @param ind The index of the task to be sifted-down in the queue.
- *
- * @return The new index of the entry.
- */
-int queue_bubble_up(struct queue *q, int ind) {
-  /* Set some pointers we will use often. */
-  struct queue_entry *entries = q->entries;
-  const float w = entries[ind].weight;
-
-  /* While we are not yet at the top of the heap... */
-  while (ind > 0) {
-    /* Check if the parent is larger and bail if not.. */
-    const int parent = (ind - 1) / 2;
-    if (w < entries[parent].weight) break;
-
-    /* Parent is not larger, so swap. */
-    memswap(&entries[ind], &entries[parent], sizeof(struct queue_entry));
-    ind = parent;
-  }
-
-  return ind;
-}
-
-/**
- * @brief Push the task at the given index down the heap until both its children
- * have a smaller weight.
- *
- * @param q The task #queue.
- * @param ind The index of the task to be sifted-down in the queue.
- *
- * @return The new index of the entry.
- */
-int queue_sift_down(struct queue *q, int ind) {
-  /* Set some pointers we will use often. */
-  struct queue_entry *entries = q->entries;
-  const int qcount = q->count;
-  const float w = entries[ind].weight;
-
-  /* While we still have at least one child... */
-  while (1) {
-    /* Check if we still have children. */
-    int child = 2 * ind + 1;
-    if (child >= qcount) break;
-
-    /* Which of both children is the largest? */
-    if (child + 1 < qcount && entries[child + 1].weight > entries[child].weight)
-      child += 1;
-
-    /* Do we want to swap with the largest child? */
-    if (entries[child].weight > w) {
-      memswap(&entries[ind], &entries[child], sizeof(struct queue_entry));
-      ind = child;
-    } else
-      break;
-  }
-
-  return ind;
-}
+#define queue_hot_weight FLT_MAX
 
 /**
  * @brief Enqueue all tasks in the incoming DEQ.
@@ -103,8 +42,6 @@ int queue_sift_down(struct queue *q, int ind) {
  * @param q The #queue, assumed to be locked.
  */
 void queue_get_incoming(struct queue *q) {
-
-  struct queue_entry *entries = q->entries;
 
   /* Loop over the incoming DEQ. */
   while (1) {
@@ -117,33 +54,13 @@ void queue_get_incoming(struct queue *q) {
     const int offset = atomic_swap(&q->tid_incoming[ind], -1);
     atomic_inc(&q->first_incoming);
 
-    /* Does the queue need to be grown? */
-    if (q->count == q->size) {
-      struct queue_entry *temp;
-      q->size *= queue_sizegrow;
-      if ((temp = (struct queue_entry *)malloc(sizeof(struct queue_entry) *
-                                               q->size)) == NULL)
-        error("Failed to allocate new indices.");
-      memcpy(temp, entries, sizeof(struct queue_entry) * q->count);
-      free(entries);
-      q->entries = entries = temp;
-    }
-
-    /* Drop the task at the end of the queue. */
-    entries[q->count].tid = offset;
-    entries[q->count].weight = q->tasks[offset].weight;
-    q->count += 1;
-    atomic_dec(&q->count_incoming);
-
-    /* Re-heap by bubbling up the new (last) element. */
-    queue_bubble_up(q, q->count - 1);
-
-#ifdef SWIFT_DEBUG_CHECK
-    /* Check the queue's consistency. */
-    for (int k = 1; k < q->count; k++)
-      if (entries[(k - 1) / 2].weight < entries[k].weight)
-        error("Queue heap is disordered.");
-#endif
+    /* Insert the task behind those of equal or greater weight.
+     * Use a special high wait for hot tasks to force them to the top. */
+    struct task *t = &q->tasks[offset];
+    ordered_queue_insert(&q->ordered_tasks, t,
+                         t->hot ? queue_hot_weight : t->weight);
+    atomic_fetch_add_explicit(&q->count, 1, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&q->count_incoming, 1, memory_order_release);
   }
 }
 
@@ -154,28 +71,25 @@ void queue_get_incoming(struct queue *q) {
  * @param t The #task.
  */
 void queue_insert(struct queue *q, struct task *t) {
-  /* Get an index in the DEQ. */
-  const int ind = atomic_inc(&q->last_incoming) % queue_incoming_size;
 
-  /* Spin until the new offset can be stored. */
-  while (atomic_cas(&q->tid_incoming[ind], -1, t - q->tasks) != -1) {
+  /* Acquire the queue lock. */
+  pthread_mutex_lock(&q->lock);
 
-    /* Try to get the queue lock, non-blocking, ensures that at
-       least somebody is working on this queue. */
-    if (lock_trylock(&q->lock) == 0) {
+  /* Drain the incoming DEQ if it is full. */
+  if (q->count_incoming == queue_incoming_size) queue_get_incoming(q);
 
-      /* Clean up the incoming DEQ. */
-      queue_get_incoming(q);
+  /* Insert the task into the incoming DEQ. */
+  const int ind = q->last_incoming++ % queue_incoming_size;
+  q->tid_incoming[ind] = t - q->tasks;
+  atomic_fetch_add_explicit(&q->count_incoming, 1, memory_order_seq_cst);
+  atomic_fetch_add_explicit(&q->work_backlog, t->cost, memory_order_relaxed);
+  if (t->hot) atomic_fetch_add_explicit(&q->hot_count, 1, memory_order_relaxed);
 
-      /* Release the queue lock. */
-      if (lock_unlock(&q->lock) != 0) {
-        error("Unlocking the qlock failed.\n");
-      }
-    }
-  }
+  /* Release the queue lock. */
+  pthread_mutex_unlock(&q->lock);
 
-  /* Increase the incoming count. */
-  atomic_inc(&q->count_incoming);
+  /* Wake the runner assigned to this queue. */
+  if (atomic_load(&q->idle)) queue_wake(q);
 }
 
 /**
@@ -184,24 +98,27 @@ void queue_insert(struct queue *q, struct task *t) {
  * @param q The #queue.
  * @param tasks List of tasks to which the queue indices refer to.
  */
-void queue_init(struct queue *q, struct task *tasks) {
+void queue_init(struct queue *q, struct task *tasks,
+                const atomic_bool *shutdown) {
 
-  /* Allocate the task list if needed. */
-  q->size = queue_sizeinit;
-  if ((q->entries = (struct queue_entry *)malloc(sizeof(struct queue_entry) *
-                                                 q->size)) == NULL)
-    error("Failed to allocate queue entries.");
+  /* Set up the ordered queue. */
+  ordered_queue_init(&q->ordered_tasks, queue_sizeinit);
 
   /* Set the tasks pointer. */
   q->tasks = tasks;
 
   /* Init counters. */
-  q->count = 0;
+  atomic_init(&q->count, 0);
+  atomic_init(&q->work_backlog, 0);
+  atomic_init(&q->hot_count, 0);
+  
+  /* Init the queue lock and wake event. */
+  if (pthread_mutex_init(&q->lock, NULL) != 0) error("Failed to init queue lock.");
+  if (thread_wake_init(&q->wake_event) != 0) error("Failed to init queue wake event.");
+  atomic_init(&q->idle, false);
+  q->shutdown = shutdown;
 
-  /* Init the queue lock. */
-  if (lock_init(&q->lock) != 0) error("Failed to init queue lock.");
-
-  /* Init the incoming DEQ. */
+    /* Init the incoming DEQ. */
   if ((q->tid_incoming = (int *)malloc(sizeof(int) * queue_incoming_size)) ==
       NULL)
     error("Failed to allocate queue incoming buffer.");
@@ -210,105 +127,96 @@ void queue_init(struct queue *q, struct task *tasks) {
   }
   q->first_incoming = 0;
   q->last_incoming = 0;
-  q->count_incoming = 0;
+  atomic_init(&q->count_incoming, 0);
 }
 
-/**
- * @brief Get a task free of dependencies and conflicts.
- *
- * @param q The task #queue.
- * @param prev The previous #task extracted from this #queue.
- * @param blocking Block until access to the queue is granted.
- */
-struct task *queue_gettask(struct queue *q, const struct task *prev,
-                           int blocking) {
+bool queue_is_idle(const struct queue *q) {
+  return atomic_load_explicit(&q->idle, memory_order_relaxed) &&
+         q->count == 0 && q->count_incoming == 0;
+}
 
-  swift_lock_type *qlock = &q->lock;
-  struct task *res = NULL;
+/* Find, lock and extract the highest-priority actionable task.
+ * Return NULL if none is actionable.
+ * The queue mutex must already be held. */
+static struct task *queue_extract_actionable_task(struct queue *q) {
 
-  /* Grab the task lock. */
-  if (blocking) {
-    if (lock_lock(qlock) != 0) error("Locking the qlock failed.\n");
-  } else {
-    if (lock_trylock(qlock) != 0) return NULL;
+  ordered_queue_t *ordered_tasks = &q->ordered_tasks;
+
+  for (ordered_queue_node_t *node = ordered_queue_first(ordered_tasks);
+       node != NULL; node = ordered_queue_next(ordered_tasks, node)) {
+    struct task *t = (struct task *)node->item;
+
+    if (task_lock(t)) {
+      ordered_queue_remove(ordered_tasks, node);
+      atomic_fetch_sub_explicit(&q->count, 1, memory_order_relaxed);
+      atomic_fetch_sub_explicit(&q->work_backlog, t->cost, memory_order_relaxed);
+      if (t->hot) atomic_fetch_sub_explicit(&q->hot_count, 1, memory_order_relaxed);
+
+      return t;
+    }
   }
+
+  return NULL;
+}
+
+void queue_wake(struct queue *q) {
+  if (thread_wake_signal(&q->wake_event) != 0) error("Failed to signal queue wake event.");
+}
+
+struct task *queue_gettask(struct queue *q, bool blocking) {
+
+  /* Block until work or a wake-up notification. */
+  if (blocking) {
+    /* Announce idleness before the final check, so an insert either sees
+     * idle and wakes us, or we see its task. */
+    atomic_store(&q->idle, true);
+    if (queue_task_backlog(q) == 0 && !*q->shutdown)
+      if (thread_wake_wait(&q->wake_event) != 0) error("Failed to wait on queue wake event.");
+    atomic_store(&q->idle, false);
+  }
+
+  /* Return immediately if shutting down. */
+  if (*q->shutdown) { return NULL; }
+
+  /* Lock the queue. */
+  pthread_mutex_lock(&q->lock);
 
   /* Fill any tasks from the incoming DEQ. */
   queue_get_incoming(q);
 
-  /* If there are no tasks, leave immediately. */
-  if (q->count == 0) {
-    lock_unlock_blind(qlock);
-    return NULL;
-  }
-
-  /* Set some pointers we will use often. */
-  struct queue_entry *entries = q->entries;
-  struct task *qtasks = q->tasks;
-  const int old_qcount = q->count;
-
-  /* Loop over the queue entries. */
-  int ind;
-  for (ind = 0; ind < old_qcount; ind++) {
-
-    /* Try to lock the next task. */
-    if (task_lock(&qtasks[entries[ind].tid])) break;
-
-    /* Should we de-prioritize this task? */
-
-    // MATTHIEU: We now have more than 64 tasks so the bit-wise
-    // operation here is problematic.
-    // However, the mask was such that this condition is always true anyway.
-    if (1 /* (1ULL << qtasks[entries[ind].tid].type) & */
-        /* queue_lock_fail_reweight_mask */) {
-
-      /* Scale the task's weight. */
-      entries[ind].weight *= queue_lock_fail_reweight_factor;
-
-      /* Send it down the binary heap. */
-      if (queue_sift_down(q, ind) != ind) ind -= 1;
-    }
-  }
-
-  /* Did we get a task? */
-  if (ind < old_qcount) {
-
-    /* Another one bites the dust. */
-    const int qcount = q->count -= 1;
-
-    /* Get a pointer on the task that we want to return. */
-    res = &qtasks[entries[ind].tid];
-
-    /* Swap this task with the last task and re-heap. */
-    if (ind < qcount) {
-      entries[ind] = entries[qcount];
-      ind = queue_bubble_up(q, ind);
-      ind = queue_sift_down(q, ind);
-    }
-
-  } else
-    res = NULL;
+  /* Extract the highest-priority actionable task. */
+  struct task *res = queue_extract_actionable_task(q);
 
 #ifdef SWIFT_DEBUG_CHECKS
-  /* Check the queue's consistency. */
-  for (int k = 1; k < q->count; k++)
-    if (entries[(k - 1) / 2].weight < entries[k].weight)
-      error("Queue heap is disordered.");
+  int count = 0;
+  for (ordered_queue_node_t *node = ordered_queue_first(&q->ordered_tasks);
+       node != NULL; node = ordered_queue_next(&q->ordered_tasks, node)) {
+    const ordered_queue_node_t *next =
+        ordered_queue_next(&q->ordered_tasks, node);
+    if (next != NULL && node->weight < next->weight)
+      error("Queue is disordered.");
+    if (++count > q->count) error("Queue list is cyclic.");
+  }
+  if (count != q->count) error("Queue count is incorrect.");
 #endif
 
-  /* Release the task lock. */
-  if (lock_unlock(qlock) != 0) error("Unlocking the qlock failed.\n");
-
-  /* Take the money and run. */
+  /* Release the queue lock. */
+  pthread_mutex_unlock(&q->lock);
   return res;
+}
+
+void queue_shutdown(struct queue *q) {
+
+  queue_wake(q);
 }
 
 void queue_clean(struct queue *q) {
 
-  free(q->entries);
+  if (thread_wake_destroy(&q->wake_event) != 0) error("Failed to destroy queue wake event.");
+  if (pthread_mutex_destroy(&q->lock) != 0) error("Failed to destroy queue lock.");
+  ordered_queue_clean(&q->ordered_tasks);
   free(q->tid_incoming);
 }
-
 /**
  * @brief Dump a formatted list of tasks in the queue to the given file stream.
  *
@@ -319,22 +227,25 @@ void queue_clean(struct queue *q) {
  */
 void queue_dump(int nodeID, int index, FILE *file, struct queue *q) {
 
-  swift_lock_type *qlock = &q->lock;
+  pthread_mutex_t *qlock = &q->lock;
 
   /* Grab the queue lock. */
-  if (lock_lock(qlock) != 0) error("Locking the qlock failed.\n");
+  if (pthread_mutex_lock(qlock) != 0) error("Locking the qlock failed.\n");
 
   /* Fill any tasks from the incoming DEQ. */
   queue_get_incoming(q);
 
   /* Loop over the queue entries. */
-  for (int k = 0; k < q->count; k++) {
-    struct task *t = &q->tasks[q->entries[k].tid];
+  int k = 0;
+  for (ordered_queue_node_t *node = ordered_queue_first(&q->ordered_tasks);
+       node != NULL;
+       node = ordered_queue_next(&q->ordered_tasks, node), k++) {
+    struct task *t = (struct task *)node->item;
 
     fprintf(file, "%d %d %d %s %s %.2f\n", nodeID, index, k,
             taskID_names[t->type], subtaskID_names[t->subtype], t->weight);
   }
 
   /* Release the task lock. */
-  if (lock_unlock(qlock) != 0) error("Unlocking the qlock failed.\n");
+  if (pthread_mutex_unlock(qlock) != 0) error("Unlocking the qlock failed.\n");
 }

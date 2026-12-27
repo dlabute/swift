@@ -187,7 +187,9 @@ struct task *scheduler_addtask(struct scheduler *s, enum task_types type,
   t->cj = cj;
   t->skip = 1; /* Mark tasks as skip by default. */
   t->implicit = implicit;
+  t->hot = 0;
   t->weight = 0;
+  t->cost = 0;
   t->rank = 0;
   t->nr_unlock_tasks = 0;
 #ifdef SWIFT_DEBUG_TASKS
@@ -437,30 +439,50 @@ void scheduler_reset(struct scheduler *s, int size) {
 
     /* Allocate the new lists. */
     if (swift_memalign("tasks", (void **)&s->tasks, task_align,
-                       size * sizeof(struct task)) != 0)
+                        size * sizeof(struct task)) != 0)
       error("Failed to allocate task array.");
 
-    if ((s->tasks_ind = (int *)swift_malloc("tasks_ind", sizeof(int) * size)) ==
-        NULL)
+    if ((s->tasks_ind = (int *)swift_malloc("tasks_ind", sizeof(int) * size)) ==  NULL)
       error("Failed to allocate task lists.");
 
     if ((s->tid_active =
              (int *)swift_malloc("tid_active", sizeof(int) * size)) == NULL)
-      error("Failed to allocate aactive task lists.");
+      error("Failed to allocate active task lists.");
   }
 
   /* Reset the counters. */
   s->size = size;
   s->nr_tasks = 0;
   s->tasks_next = 0;
-  s->waiting = 0;
   s->nr_unlocks = 0;
   s->completed_unlock_writes = 0;
   s->active_count = 0;
   s->total_ticks = 0;
 
-  /* Set the task pointers in the queues. */
-  for (int k = 0; k < s->nr_queues; k++) s->queues[k].tasks = s->tasks;
+  /* Verify that the queues are empty and set their task pointers. */
+  for (int k = 0; k < s->nr_queues; k++) {
+    struct queue *q = &s->queues[k];
+    pthread_mutex_lock(&q->lock);
+
+    if (q->count != 0 || q->count_incoming != 0)
+      error("Unexpected computational tasks remaining in queue.");
+      
+    q->tasks = s->tasks;
+    pthread_mutex_unlock(&q->lock);
+  }
+}
+
+void scheduler_wait_for_phase_completion(struct scheduler *s) {
+
+  while (__atomic_load_n(&s->waiting, __ATOMIC_ACQUIRE) > 0)
+    if (thread_wake_wait(&s->phase_completion_wake_event) != 0)
+      error("Failed to wait for phase completion.");
+}
+
+static void scheduler_signal_phase_completion(struct scheduler *s) {
+
+  if (thread_wake_signal(&s->phase_completion_wake_event) != 0)
+    error("Failed to signal phase completion.");
 }
 
 /**
@@ -482,6 +504,7 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
     struct task *t = &tasks[tid[k]];
     float cost = 0.f;
     t->weight = 0.f;
+    t->hot = 0;
 
     for (int j = 0; j < t->nr_unlock_tasks; j++)
       t->weight += t->unlock_tasks[j]->weight;
@@ -641,12 +664,15 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
 
       case task_type_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * count_i;
+        t->hot = 1;
         break;
       case task_type_extra_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * count_i;
+        t->hot = 1;
         break;
       case task_type_stars_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * scount_i;
+        t->hot = 1;
         break;
       case task_type_bh_density_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * bcount_i;
@@ -745,21 +771,15 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
           cost = wscale * gcount_i;
         break;
       case task_type_send:
-        if (count_i < 1e5)
-          cost = 10.f * (wscale * count_i) * count_i;
-        else
-          cost = 2e9;
-        break;
       case task_type_recv:
-        if (count_i < 1e5)
-          cost = 5.f * (wscale * count_i) * count_i;
-        else
-          cost = 1e9;
+        t->hot = 1;
+        cost = wscale * count_i;
         break;
       default:
         cost = 0;
         break;
     }
+    t->cost = cost;
     t->weight += cost;
   }
 
@@ -822,8 +842,7 @@ void scheduler_rewait_mapper(void *map_data, int num_elements,
  * @param num_elements the number of indexes in this pool thread
  * @param extra_data The scheduler.
  */
-void scheduler_enqueue_mapper(void *map_data, int num_elements,
-                              void *extra_data) {
+void scheduler_enqueue_mapper(void *map_data, int num_elements, void *extra_data) {
   struct scheduler *s = (struct scheduler *)extra_data;
   const int *tid = (int *)map_data;
   struct task *tasks = s->tasks;
@@ -833,7 +852,28 @@ void scheduler_enqueue_mapper(void *map_data, int num_elements,
       scheduler_enqueue(s, t);
     }
   }
-  pthread_cond_broadcast(&s->sleep_cond);
+}
+
+/* Make an idle runner the watcher and wake it. If none is idle, there is no
+ * watcher until a runner next runs out of work. */
+static void scheduler_wake_idle_watcher(struct scheduler *s) {
+  if (!(s->flags & scheduler_flag_steal)) return;
+
+  /* Start at a random queue to spread stealing across workers. */
+  unsigned int seed = (unsigned int)getticks();
+  const int start = rand_r(&seed) % s->nr_queues;
+
+  for (int i = 0; i < s->nr_queues; i++) {
+    const int k = (start + i) % s->nr_queues;
+    if (queue_is_idle(&s->queues[k])) {
+      atomic_store(&s->watcher_qid, k);
+      queue_wake(&s->queues[k]);
+      return;
+    }
+  }
+
+  /* No runner is idle. */
+  atomic_store(&s->watcher_qid, -1);
 }
 
 /**
@@ -862,13 +902,67 @@ void scheduler_start(struct scheduler *s) {
   /* Clear the list of active tasks. */
   s->active_count = 0;
 
-  /* To be safe, fire of one last sleep_cond in a safe way. */
-  pthread_mutex_lock(&s->sleep_mutex);
-  pthread_cond_broadcast(&s->sleep_cond);
-  pthread_mutex_unlock(&s->sleep_mutex);
+  /* Start the phase with a watcher awake. */
+  scheduler_wake_idle_watcher(s);
+}
+
+static int scheduler_get_least_occupied_queue(const struct scheduler *s,
+                                              int excluded_qid) {
+
+  int qid = -1;
+  uint64_t min_depth = UINT64_MAX;
+
+  /* Visit each queue at most once, starting at a random offset. */
+  unsigned int seed = (unsigned int)getticks();
+  const int start = rand_r(&seed) % s->nr_queues;
+  for (int i = 0; i < s->nr_queues; i++) {
+    const int k = (start + i) % s->nr_queues;
+    if (k == excluded_qid) continue;   /* Skip the excluded queue. */
+
+    struct queue *q = &s->queues[k];
+    if (queue_is_idle(q)) return k;    /* Return the first idle queue */
+
+    const uint64_t depth = queue_work_backlog(q);
+    if (depth < min_depth) {  /* Store the least occupied queue. */
+      qid = k;
+      min_depth = depth;
+    }
+  }
+  return qid;
 }
 
 #ifdef WITH_MPI
+/* Select the least occupied queue whose runner is awake. Fall back to an
+ * idle queue only if every runner is idle. */
+static int scheduler_get_least_occupied_working_queue(const struct scheduler *s) {
+
+  int qid = -1, idle_qid = -1;
+  uint64_t min_q_depth = UINT64_MAX;
+
+  /* Visit each queue at most once, starting at a random offset. */
+  unsigned int seed = (unsigned int)getticks();
+  const int start = rand_r(&seed) % s->nr_queues;
+  for (int i = 0; i < s->nr_queues; i++) {
+    const int k = (start + i) % s->nr_queues;
+    const struct queue *q = &s->queues[k];
+
+    /* Skip sleeping runners, but remember one as a fallback. */
+    if (atomic_load_explicit(&q->idle, memory_order_relaxed)) {
+      if (idle_qid < 0) idle_qid = k;
+      continue;
+    }
+
+    /* Select the awake queue with the lowest computational backlog. */
+    const uint64_t q_depth = queue_work_backlog(q);
+    if (q_depth < min_q_depth) {
+      qid = k;
+      min_q_depth = q_depth;
+      if (q_depth == 0) break;
+    }
+  }
+  return (qid >= 0) ? qid : idle_qid;
+}
+
 /* The transfer is complete. Leave unpacking, cleanup and dependencies to
  * the runner, just as for other ready tasks. */
 static void scheduler_communication_complete_cb(void *data, size_t length,
@@ -876,19 +970,16 @@ static void scheduler_communication_complete_cb(void *data, size_t length,
   (void)data;
   (void)length;
   struct task *t = cb_data;
-
   struct scheduler *s = t->scheduler;
-  const int qid = t->type == task_type_send ? 0 : 1 % s->nr_queues;
+
+  /* Default to the foreign cell's owner; otherwise pick a working runner. */
+  int qid = (t->ci->super != NULL) ? t->ci->super->owner : -1;
+  if (qid < 0) qid = scheduler_get_least_occupied_working_queue(s);
   mpiuse_log_allocation(t->type, t->subtype, t, 0, 0, 0, 0);
 
-  /* Pair publication with the runner's final queue check before sleeping. */
-  pthread_mutex_lock(&s->sleep_mutex);
+  /* Enqueue the completed communication as a task. */
+  t->cost = 0;  /* The communication is done, so the cost to execute is low. */
   queue_insert(&s->queues[qid], t);
-  if (s->flags & scheduler_flag_steal)
-    pthread_cond_signal(&s->sleep_cond);
-  else
-    pthread_cond_broadcast(&s->sleep_cond);
-  pthread_mutex_unlock(&s->sleep_mutex);
 }
 
 static void scheduler_submit_communication(struct scheduler *s, struct task *t,
@@ -966,10 +1057,14 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
         }
         break;
       case task_type_sort:
-      case task_type_ghost:
       case task_type_drift_part:
         qid = t->ci->hydro.super->owner;
         owner = &t->ci->hydro.super->owner;
+        break;
+      case task_type_ghost:
+      case task_type_stars_ghost:
+        /* Distribute ghost tasks across the least occupied queues
+         * to hopefully unlock dependent tasks earlier. */
         break;
       case task_type_drift_gpart:
         qid = t->ci->grav.super->owner;
@@ -977,7 +1072,6 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
         break;
       case task_type_kick1:
       case task_type_kick2:
-      case task_type_stars_ghost:
       case task_type_csds:
       case task_type_stars_sort:
       case task_type_timestep:
@@ -989,11 +1083,13 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
         owner = &t->ci->super->owner;
         if ((qid < 0) ||
             ((t->cj->super->owner > -1) &&
-             (s->queues[qid].count > s->queues[t->cj->super->owner].count))) {
+             (queue_work_backlog(&s->queues[qid]) >
+              queue_work_backlog(&s->queues[t->cj->super->owner])))) {
           qid = t->cj->super->owner;
           owner = &t->cj->super->owner;
         }
         break;
+
       case task_type_recv:
 #ifdef WITH_MPI
       {
@@ -1166,8 +1262,8 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
 
     if (qid >= s->nr_queues) error("Bad computed qid.");
 
-    /* If no qid, pick a random queue. */
-    if (qid < 0) qid = rand() % s->nr_queues;
+    /* If no qid, find the least occupied queue. */
+    if (qid < 0) qid = scheduler_get_least_occupied_queue(s, -1);
 
     /* Save qid as owner for next time a task accesses this cell. */
     if (owner != NULL) *owner = qid;
@@ -1177,6 +1273,15 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
 
     /* Insert the task into that queue. */
     queue_insert(&s->queues[qid], t);
+  }
+}
+
+void scheduler_shutdown(struct scheduler *s) {
+  /* Prevent workers from returning to sleep. */
+  s->shutdown = true;
+  
+  for (int k = 0; k < s->nr_queues; k++) {
+    queue_shutdown(&s->queues[k]);
   }
 }
 
@@ -1207,18 +1312,17 @@ struct task *scheduler_done(struct scheduler *s, struct task *t) {
     }
   }
 
-  /* Task definitely done, signal any sleeping runners. */
+    /* Mark the task as skip. Must be done before decrementing s->waiting. */
+  t->skip = 1;
+
+  /* Task definitely done. */
   if (!t->implicit) {
     t->toc = getticks();
     t->total_ticks += t->toc - t->tic;
-    pthread_mutex_lock(&s->sleep_mutex);
-    atomic_dec(&s->waiting);
-    pthread_cond_broadcast(&s->sleep_cond);
-    pthread_mutex_unlock(&s->sleep_mutex);
+    
+    /* Signal a shutdown when the last outstanding task completes. */
+    if (atomic_dec(&s->waiting) == 1) scheduler_signal_phase_completion(s);    
   }
-
-  /* Mark the task as skip. */
-  t->skip = 1;
 
   /* Return the next best task. Note that we currently do not
      implement anything that does this, as getting it to respect
@@ -1252,10 +1356,9 @@ struct task *scheduler_unlock(struct scheduler *s, struct task *t) {
   if (!t->implicit) {
     t->toc = getticks();
     t->total_ticks += t->toc - t->tic;
-    pthread_mutex_lock(&s->sleep_mutex);
-    atomic_dec(&s->waiting);
-    pthread_cond_broadcast(&s->sleep_cond);
-    pthread_mutex_unlock(&s->sleep_mutex);
+
+    /* Signal a shutdown when the last outstanding task completes. */
+    if (atomic_dec(&s->waiting) == 1) scheduler_signal_phase_completion(s);    
   }
 
   /* Return the next best task. Note that we currently do not
@@ -1298,6 +1401,9 @@ void scheduler_check_deadlock(struct scheduler *s) {
 #if defined(SWIFT_DEBUG_CHECKS)
   if (s->deadlock_waiting_time_ms <= 0.f) return;
 
+  /* Check for deadlocks only during an active execution phase. */
+  if (__atomic_load_n(&s->waiting, __ATOMIC_ACQUIRE) == 0) return;
+    
   /* lock_lock(&s->last_task_fetch_lock); */
   ticks now = getticks();
   ticks last = s->last_successful_task_fetch;
@@ -1335,97 +1441,122 @@ void scheduler_check_deadlock(struct scheduler *s) {
 #endif
 }
 
+static struct task *scheduler_steal(struct scheduler *s, int qid) {
+
+  /* Candidate queues and their depths at the time of inspection. */
+  struct {
+    struct queue *q;
+    uint64_t depth;
+  } candidate_qs[s->nr_queues];
+
+  int num_q_candidates = 0;
+
+  /* Collect non-empty queues, ordered by descending depth. */
+  for (int k = 0; k < s->nr_queues; k++) {
+    if (k == qid) continue;
+
+    /* Obtain the total number of pending and incoming tasks. */
+    struct queue *q = &s->queues[k];
+    if (q->count_incoming == 0 && q->count == 0) continue;
+    const uint64_t depth = queue_work_backlog(q);
+
+    /* Use insertion sort to order queues by depth. */
+    int insertion_idx = num_q_candidates++;
+    while (insertion_idx > 0 && candidate_qs[insertion_idx - 1].depth < depth) {
+      candidate_qs[insertion_idx] = candidate_qs[insertion_idx - 1];
+      insertion_idx--;
+    }
+    candidate_qs[insertion_idx].q = q;
+    candidate_qs[insertion_idx].depth = depth;
+  }
+
+  /* Search the sorted queues for tasks, non-blocking. */
+  for (int i = 0; i < num_q_candidates; i++) {
+    TIMER_TIC
+    struct task *res = queue_gettask(candidate_qs[i].q, false);
+    TIMER_TOC(timer_qsteal);
+
+    /* Return immediately if an executable task was found. */
+    if (res != NULL) return res;
+  }
+
+  /* No executable tasks found in any candidate queue. */
+  return NULL;
+}
+
+/* How long the watcher sleeps between attempts to get a task. */
+#define scheduler_watch_sleep_ns 50000
+
 /**
  * @brief Get a task, preferably from the given queue.
  *
  * @param s The #scheduler.
  * @param qid The ID of the preferred #queue.
- * @param prev the previous task that was run.
  *
  * @return A pointer to a #task or @c NULL if there are no available tasks.
  */
-struct task *scheduler_gettask(struct scheduler *s, int qid,
-                               const struct task *prev) {
+struct task *scheduler_gettask(struct scheduler *s, int qid) {
+  struct queue *my_q = &s->queues[qid];
+  const bool work_stealing_enabled = s->flags & scheduler_flag_steal;
+
+  TIMER_TIC
   struct task *res = NULL;
-  const int nr_queues = s->nr_queues;
-  unsigned int seed = qid;
 
-  /* Check qid. */
-  if (qid >= nr_queues || qid < 0) error("Bad queue ID.");
-
-  /* Loop as long as there are tasks... */
-  while (s->waiting > 0 && res == NULL) {
-    /* Try more than once before sleeping. */
-    for (int tries = 0; res == NULL && s->waiting && tries < scheduler_maxtries;
-         tries++) {
-      /* Try to get a task from the suggested queue. */
-      if (s->queues[qid].count > 0 || s->queues[qid].count_incoming > 0) {
-        TIMER_TIC
-        res = queue_gettask(&s->queues[qid], prev, 0);
-        TIMER_TOC(timer_qget);
-        if (res != NULL) break;
-      }
-
-      /* If unsuccessful, try stealing from the other queues. */
-      if (s->flags & scheduler_flag_steal) {
-        int count = 0, qids[nr_queues];
-        for (int k = 0; k < nr_queues; k++)
-          if (s->queues[k].count > 0 || s->queues[k].count_incoming > 0) {
-            qids[count++] = k;
-          }
-        for (int k = 0; k < scheduler_maxsteal && count > 0; k++) {
-          const int ind = rand_r(&seed) % count;
-          TIMER_TIC
-          res = queue_gettask(&s->queues[qids[ind]], prev, 0);
-          TIMER_TOC(timer_qsteal);
-          if (res != NULL) {
-            break;
-          } else {
-            qids[ind] = qids[--count];
-          }
-        }
-        if (res != NULL) break;
-      }
+  /* Before processing our own queue, look for hot tasks across all queues.
+   * Start with our own queue and scan cyclically to distribute contention. */
+  if (work_stealing_enabled) {
+    int k = qid;
+    for (int i = 0; i < s->nr_queues; i++) {
+      struct queue *q = &s->queues[k];
+      if (atomic_load_explicit(&q->hot_count, memory_order_relaxed) != 0)
+          if ((res = queue_gettask(q, false)) != NULL) break;
+      if (++k == s->nr_queues) k = 0;
     }
+  }
 
-    /* All queues can sleep while SMPI progresses outstanding transfers. */
+  /* Look in our own queue, without sleeping. */
+  if (res == NULL) res = queue_gettask(my_q, false);
+  TIMER_TOC(timer_qget);
+
+  /* If work is outstanding in this phase, try to steal it. */
+  if (res == NULL && work_stealing_enabled &&
+      __atomic_load_n(&s->waiting, __ATOMIC_ACQUIRE) > 0) {
+
+    res = scheduler_steal(s, qid);
+
     if (res == NULL) {
-      pthread_mutex_lock(&s->sleep_mutex);
-      res = queue_gettask(&s->queues[qid], prev, 1);
-#ifdef WITH_MPI
-      /* A callback may have signalled before we acquired the mutex. Check
-       * both communication queues even if this runner owns neither one. */
-      if (s->flags & scheduler_flag_steal) {
-        for (int k = 0; res == NULL && k < 2 && k < nr_queues; ++k)
-          if (k != qid) res = queue_gettask(&s->queues[k], prev, 1);
-      }
-#endif
-      if (res == NULL && s->waiting > 0) {
-#if defined(WITH_MPI) && defined(SWIFT_DEBUG_CHECKS)
-        /* Keep the deadlock detector running if all runners are asleep. */
-        if (s->deadlock_waiting_time_ms > 0.f) {
-          const struct timespec deadline = {.tv_sec = time(NULL) + 1};
-          pthread_cond_timedwait(&s->sleep_cond, &s->sleep_mutex, &deadline);
-        } else
-#endif
-          pthread_cond_wait(&s->sleep_cond, &s->sleep_mutex);
-      }
-      pthread_mutex_unlock(&s->sleep_mutex);
-    }
+      scheduler_check_deadlock(s);  /* Debug only */
 
-    scheduler_check_deadlock(s);
+      /* Nothing to steal. Become the watcher if there is none (-1). The
+       * watcher takes a short nap and then looks again. */
+      int current_watcher_qid = -1;
+      if (atomic_compare_exchange_strong(&s->watcher_qid, &current_watcher_qid, qid) ||
+          current_watcher_qid == qid) {
+        const struct timespec pause = {0, scheduler_watch_sleep_ns};
+        nanosleep(&pause, NULL);
+        return NULL;
+      }
+    }
+  }
+
+  /* Nothing found: Sleep until our queue has work or we are woken. */
+  if (res == NULL) {
+    TIMER_TIC2
+    res = queue_gettask(my_q, true);
+    TIMER_TOC2(timer_qget);
   }
 
   if (res != NULL) {
+    /* The watcher is about to be busy, so wake an idle one. */
+    if (atomic_load(&s->watcher_qid) == qid) scheduler_wake_idle_watcher(s);
+
     scheduler_mark_last_fetch(s);
-    /* Start the timer on this task, if we got one. */
     res->tic = getticks();
 #ifdef SWIFT_DEBUG_TASKS
     res->rid = qid;
 #endif
   }
 
-  /* No milk today. */
   return res;
 }
 
@@ -1446,19 +1577,23 @@ void scheduler_init(struct scheduler *s, struct space *space, int nr_tasks,
   /* Init the lock. */
   lock_init(&s->lock);
 
+  /* Initialize phase completion synchronization. */
+  if (thread_wake_init(&s->phase_completion_wake_event) != 0)
+    error("Failed to initialize phase completion wake.");
+
+  /* Workers remain available until shutdown. */
+  atomic_init(&s->shutdown, false);
+  atomic_init(&s->watcher_qid, -1);
+
   /* Allocate the queues. */
   if (swift_memalign("queues", (void **)&s->queues, queue_struct_align,
                      sizeof(struct queue) * nr_queues) != 0)
     error("Failed to allocate queues.");
 
   /* Initialize each queue. */
-  for (int k = 0; k < nr_queues; k++) queue_init(&s->queues[k], NULL);
-
-  /* Init the sleep mutex and cond. */
-  if (pthread_cond_init(&s->sleep_cond, NULL) != 0 ||
-      pthread_mutex_init(&s->sleep_mutex, NULL) != 0)
-    error("Failed to initialize sleep barrier.");
-
+  for (int k = 0; k < nr_queues; k++)
+    queue_init(&s->queues[k], NULL, &s->shutdown);
+    
   /* Init the unlocks. */
   if ((s->unlocks = (struct task **)swift_malloc(
            "unlocks", sizeof(struct task *) * scheduler_init_nr_unlocks)) ==
@@ -1480,6 +1615,7 @@ void scheduler_init(struct scheduler *s, struct space *space, int nr_tasks,
   s->size = 0;
   s->tasks = NULL;
   s->tasks_ind = NULL;
+  s->waiting = 0;
   scheduler_reset(s, nr_tasks);
 
 #if defined(SWIFT_DEBUG_CHECKS)
@@ -1524,6 +1660,7 @@ void scheduler_clean(struct scheduler *s) {
   swift_free("unlock_ind", s->unlock_ind);
   for (int i = 0; i < s->nr_queues; ++i) queue_clean(&s->queues[i]);
   swift_free("queues", s->queues);
+  thread_wake_destroy(&s->phase_completion_wake_event);
 }
 
 /**
@@ -1532,6 +1669,19 @@ void scheduler_clean(struct scheduler *s) {
  * @param s The #scheduler
  */
 void scheduler_free_tasks(struct scheduler *s) {
+
+  /* Verify that each queue is empty and detach it from the task array. */
+  for (int k = 0; k < s->nr_queues; k++) {
+    struct queue *q = &s->queues[k];
+    pthread_mutex_lock(&q->lock);
+
+    if (q->count != 0 || q->count_incoming != 0)
+      error("Unexpected computational tasks remaining in queue.");
+
+    q->tasks = NULL;
+    pthread_mutex_unlock(&q->lock);
+  }
+
   if (s->tasks != NULL) {
     swift_free("tasks", s->tasks);
     s->tasks = NULL;
@@ -1547,7 +1697,6 @@ void scheduler_free_tasks(struct scheduler *s) {
   s->size = 0;
   s->nr_tasks = 0;
 }
-
 /**
  * @brief #threadpool_map function which runs through the task graph and
  *        gathers the time spent in the different task categories.

@@ -25,6 +25,8 @@
 
 /* Some standard headers. */
 #include <pthread.h>
+#include <stdbool.h>
+#include <stdatomic.h>
 
 /* Includes. */
 #include "cell.h"
@@ -33,13 +35,11 @@
 #include "queue.h"
 #include "task.h"
 #include "threadpool.h"
+#include "thread_wake.h"
 
 /* Some constants. */
-#define scheduler_maxwait 3
 #define scheduler_init_nr_unlocks 10000
 #define scheduler_dosub 1
-#define scheduler_maxsteal 10
-#define scheduler_maxtries 2
 #define scheduler_doforcesplit            \
   0 /* Beware: switching this on can/will \
        break engine_addlink as it assumes \
@@ -59,12 +59,19 @@ struct scheduler {
 
   /* Array of queues. */
   struct queue *queues;
+  atomic_int watcher_qid; /* id of the runner currently watching for backlog, or -1 if none. */
 
   /* Total number of tasks. */
   int nr_tasks, size, tasks_next;
 
   /* Total number of waiting tasks. */
   int waiting;
+
+  /* Synchronization with the engine at phase completion. */
+  swift_thread_wake_type phase_completion_wake_event;
+  
+  /* Intiates a graceful permanent worker shutdown. */
+  atomic_bool shutdown;
 
   /* The task array. */
   struct task *tasks;
@@ -83,10 +90,6 @@ struct scheduler {
 
   /* Lock for this scheduler. */
   swift_lock_type lock;
-
-  /* Waiting queue. */
-  pthread_mutex_t sleep_mutex;
-  pthread_cond_t sleep_cond;
 
   /* The space associated with this scheduler. */
   struct space *space;
@@ -277,11 +280,12 @@ void scheduler_clear_active(struct scheduler *s);
 void scheduler_init(struct scheduler *s, struct space *space, int nr_tasks,
                     int nr_queues, unsigned int flags, int nodeID,
                     struct threadpool *tp);
-struct task *scheduler_gettask(struct scheduler *s, int qid,
-                               const struct task *prev);
+struct task *scheduler_gettask(struct scheduler *s, int qid);
 void scheduler_enqueue(struct scheduler *s, struct task *t);
 void scheduler_start(struct scheduler *s);
 void scheduler_reset(struct scheduler *s, int nr_tasks);
+void scheduler_wait_for_phase_completion(struct scheduler *s);
+void scheduler_shutdown(struct scheduler *s);
 void scheduler_ranktasks(struct scheduler *s);
 void scheduler_reweight(struct scheduler *s, int verbose);
 struct task *scheduler_addtask(struct scheduler *s, enum task_types type,

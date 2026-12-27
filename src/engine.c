@@ -1661,20 +1661,6 @@ int engine_prepare(struct engine *e) {
 }
 
 /**
- * @brief Implements a barrier for the #runner threads.
- *
- * @param e The #engine.
- */
-void engine_barrier(struct engine *e) {
-
-  /* Wait at the wait barrier. */
-  swift_barrier_wait(&e->wait_barrier);
-
-  /* Wait at the run barrier. */
-  swift_barrier_wait(&e->run_barrier);
-}
-
-/**
  * @brief Print the conserved quantities statistics to a log file
  *
  * @param e The #engine.
@@ -1859,23 +1845,11 @@ void engine_launch(struct engine *e, const char *call) {
     runner_reset_active_time(&e->runners[i]);
   }
 
-  /* Prepare the scheduler. */
-  atomic_inc(&e->sched.waiting);
-
-  /* Cry havoc and let loose the dogs of war. */
-  swift_barrier_wait(&e->run_barrier);
-
   /* Load the tasks. */
   scheduler_start(&e->sched);
 
-  /* Remove the safeguard. */
-  pthread_mutex_lock(&e->sched.sleep_mutex);
-  atomic_dec(&e->sched.waiting);
-  pthread_cond_broadcast(&e->sched.sleep_cond);
-  pthread_mutex_unlock(&e->sched.sleep_mutex);
-
-  /* Sit back and wait for the runners to come home. */
-  swift_barrier_wait(&e->wait_barrier);
+  /* Wait for all outstanding tasks to complete. */
+  scheduler_wait_for_phase_completion(&e->sched);
 
   /* Store the wallclock time */
   e->sched.total_ticks += getticks() - tic;
@@ -3963,9 +3937,8 @@ void engine_recompute_displacement_constraint(struct engine *e) {
  * @param restart Was this a run that was restarted from check-point files?
  */
 void engine_clean(struct engine *e, const int fof, const int restart) {
-  /* Start by telling the runners to stop. */
-  e->step_props = engine_step_prop_done;
-  swift_barrier_wait(&e->run_barrier);
+  /* Start by telling the runners to stop via shutdown flag and wake up. */
+  scheduler_shutdown(&e->sched);  
 
   /* Wait for each runner to come home. */
   for (int k = 0; k < e->nr_threads; k++) {
