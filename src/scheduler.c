@@ -641,18 +641,31 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
         break;
 
       case task_type_ghost:
-        if (t->ci == t->ci->hydro.super) cost = wscale * count_i;
+        /* Ghost tasks are hard to cost as they depend on how many smoothing
+         * lengths have not converged, which is unknown until the task runs.
+         * Set a cost for the worst-case scenario where every particle needs
+         * another neighbour search over the hydro super-cell.
+         * Like the pair and self costs, this assumes all particles are
+         * active. Without this, a cost linear in count_i would be negligible
+         * compared to those, making ghosts look free when balancing the queues. */
+        cost = (wscale * count_i) * t->ci->hydro.super->hydro.count;
         break;
       case task_type_extra_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * count_i;
         break;
       case task_type_stars_ghost:
-        if (t->ci == t->ci->hydro.super) cost = wscale * scount_i;
+        /* As with task_type_ghost: assume the worst case, where every star
+         * needs another search for gas neighbours over the hydro super-cell. */
+        cost = (wscale * scount_i) * t->ci->hydro.super->hydro.count;
         break;
       case task_type_bh_density_ghost:
         if (t->ci == t->ci->hydro.super) cost = wscale * bcount_i;
         break;
       case task_type_bh_swallow_ghost2:
+        /* Ghost2 is an implicit dependency task, so zero cost. */
+        break;
+      case task_type_bh_swallow_ghost3:
+        /* Ghost3 performs the actual black hole swallow ghost computation. */
         if (t->ci == t->ci->hydro.super) cost = wscale * bcount_i;
         break;
       case task_type_sink_density_ghost:
