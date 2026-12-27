@@ -56,9 +56,8 @@ struct hydro_props;
 #define space_extra_sinks_default 0
 #define space_expected_max_nr_strays_default 100
 #define space_subsize_pair_hydro_default 256000000
-#define space_subsize_self_hydro_default 32000
 #define space_subsize_pair_stars_default 256000000
-#define space_subsize_self_stars_default 32000
+#define space_subsize_self_interactions_default 100000000
 #define space_subsize_pair_grav_default 256000000
 #define space_subsize_self_grav_default 32000
 #define space_recurse_size_self_hydro_default 100
@@ -83,9 +82,8 @@ extern int space_splitsize;
 extern int space_maxsize;
 extern int space_grid_split_threshold;
 extern int space_subsize_pair_hydro;
-extern int space_subsize_self_hydro;
 extern int space_subsize_pair_stars;
-extern int space_subsize_self_stars;
+extern int space_subsize_self_interactions;
 extern int space_subsize_pair_grav;
 extern int space_subsize_self_grav;
 extern int space_subdepth_diff_grav;
