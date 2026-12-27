@@ -448,6 +448,10 @@ void *runner_main(void *data) {
             free(t->buff);
           } else if (t->subtype == task_subtype_fof) {
             free(t->buff);
+          } else if (t->subtype == task_subtype_rho ||
+                     t->subtype == task_subtype_gradient ||
+                     t->subtype == task_subtype_part_prep1) {
+            free(t->buff);
           }
           break;
         case task_type_recv:
@@ -464,8 +468,12 @@ void *runner_main(void *data) {
           } else if (t->subtype == task_subtype_xv) {
             runner_do_recv_part(r, ci, 1, 1);
           } else if (t->subtype == task_subtype_rho) {
+            cell_unpack_changed_parts(ci, (const char *)t->buff);
+            free(t->buff);
             runner_do_recv_part(r, ci, 0, 1);
           } else if (t->subtype == task_subtype_gradient) {
+            cell_unpack_changed_parts(ci, (const char *)t->buff);
+            free(t->buff);
             runner_do_recv_part(r, ci, 0, 1);
           } else if (t->subtype == task_subtype_rt_gradient) {
             runner_do_recv_part(r, ci, 2, 1);
@@ -488,6 +496,8 @@ void *runner_main(void *data) {
           } else if (t->subtype == task_subtype_spart_density) {
             runner_do_recv_spart(r, ci, 1, 1);
           } else if (t->subtype == task_subtype_part_prep1) {
+            cell_unpack_changed_parts(ci, (const char *)t->buff);
+            free(t->buff);
             runner_do_recv_part(r, ci, 0, 1);
           } else if (t->subtype == task_subtype_spart_prep2) {
             runner_do_recv_spart(r, ci, 0, 1);

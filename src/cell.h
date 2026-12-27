@@ -562,6 +562,11 @@ void cell_pack_bpart_swallow(const struct cell *c,
                              struct black_holes_bpart_data *data);
 void cell_unpack_bpart_swallow(struct cell *c,
                                const struct black_holes_bpart_data *data);
+size_t cell_packed_parts_message_size(const size_t count);
+size_t cell_pack_changed_parts(const struct cell *c,
+                               const enum task_subtypes subtype,
+                               const struct engine *e, char *buffer);
+void cell_unpack_changed_parts(struct cell *c, const char *buffer);
 int cell_pack_tags(const struct cell *c, int *tags);
 int cell_unpack_tags(const int *tags, struct cell *c);
 int cell_pack_grid_extra(const struct cell *c,
