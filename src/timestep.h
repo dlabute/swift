@@ -66,14 +66,17 @@ make_integer_timestep(const float new_dt, const timebin_t old_bin,
   /* Limit timestep increase */
   if (old_bin > 0) new_dti = min(new_dti, 2 * current_dti);
 
-  /* Put this timestep on the time line */
-  integertime_t dti_timeline = max_nr_timesteps;
-  while (new_dti < dti_timeline) dti_timeline /= ((integertime_t)2);
-  new_dti = dti_timeline;
+  /* The timestep is already a power of two. Simply cap it at the maximum
+   * timeline length instead of repeatedly halving that maximum until we
+   * reach the requested timestep. */
+  new_dti = min(new_dti, max_nr_timesteps);
 
-  /* Make sure we are allowed to increase the timestep size */
+  /* Only allow an increase if the remaining timeline is divisible by
+   * the new timestep. Since new_dti is a power of two, its remainder
+   * can be obtained by masking the lowest bits instead of dividing. */
   if (new_dti > current_dti) {
-    if ((max_nr_timesteps - ti_end) % new_dti > 0) new_dti = current_dti;
+    if (((max_nr_timesteps - ti_end) & (new_dti - 1)) != 0)
+      new_dti = current_dti;
   }
 
 #ifdef SWIFT_DEBUG_CHECKS
