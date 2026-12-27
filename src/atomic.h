@@ -38,6 +38,46 @@
 #define atomic_cas(v, o, n) __sync_val_compare_and_swap(v, o, n)
 #define atomic_swap(v, n) __sync_lock_test_and_set(v, n)
 
+/* The ending of each name says what other threads are guaranteed to see.
+ *
+ * relaxed: Nothing about other variables. Use for simple counters.
+ *
+ * release and acquire: Use together, to pass data from one thread to another.
+ *
+ *     Thread 1:  data = 42;
+ *                atomic_store_release(&ready, 1);
+ *
+ *     Thread 2:  if (atomic_load_acquire(&ready) == 1) use(data);
+ *
+ *   If thread 2 sees ready == 1, it also sees data == 42.
+ *
+ * seq_cst: Like release and acquire, but all threads also see these
+ *          operations happen in the same order. The safest and slowest. */
+
+/* Add or subtract, and return the old value. */
+#define atomic_add_relaxed(v, i) __atomic_fetch_add(v, i, __ATOMIC_RELAXED)
+#define atomic_inc_relaxed(v) atomic_add_relaxed(v, 1)
+#define atomic_sub_relaxed(v, i) __atomic_fetch_sub(v, i, __ATOMIC_RELAXED)
+#define atomic_dec_relaxed(v) atomic_sub_relaxed(v, 1)
+#define atomic_sub_acquire(v, i) __atomic_fetch_sub(v, i, __ATOMIC_ACQUIRE)
+#define atomic_sub_release(v, i) __atomic_fetch_sub(v, i, __ATOMIC_RELEASE)
+
+/* Read a value. */
+#define atomic_load_relaxed(v) __atomic_load_n(v, __ATOMIC_RELAXED)
+#define atomic_load_acquire(v) __atomic_load_n(v, __ATOMIC_ACQUIRE)
+#define atomic_load_seq_cst(v) __atomic_load_n(v, __ATOMIC_SEQ_CST)
+
+/* Write a value. */
+#define atomic_store_release(v, n) __atomic_store_n(v, n, __ATOMIC_RELEASE)
+#define atomic_store_seq_cst(v, n) __atomic_store_n(v, n, __ATOMIC_SEQ_CST)
+
+/* Write a value, and return the old one. */
+#define atomic_swap_acquire(v, n) __atomic_exchange_n(v, n, __ATOMIC_ACQUIRE)
+#define atomic_swap_release(v, n) __atomic_exchange_n(v, n, __ATOMIC_RELEASE)
+
+/* Full memory barrier. */
+#define atomic_fence() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+
 /**
  * @brief Atomic min operation on ints.
  *
