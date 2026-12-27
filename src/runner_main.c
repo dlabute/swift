@@ -595,7 +595,9 @@ void *runner_main(void *data) {
 
       /* We're done with this task, see if we get a next one. */
       prev = t;
+      TIMER_TIC
       t = scheduler_done(sched, t);
+      TIMER_TOC(timer_scheduler_done);
 
     } /* main loop. */
   }
