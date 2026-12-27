@@ -1475,6 +1475,7 @@ void runner_do_limiter(struct runner *r, struct cell *c, int force,
 #endif
           continue;
         }
+
         // message("Limiting particle %lld in cell %lld", p->id, c->cellID);
 
         /* Apply the limiter and get the new end of time-step */
