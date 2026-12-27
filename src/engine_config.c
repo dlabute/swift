@@ -22,6 +22,10 @@
 /* Config parameters. */
 #include <config.h>
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* System includes. */
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -433,8 +437,7 @@ void engine_config(int restart, int fof, struct engine *e,
         error("Failed to allocate memory for hostname list");
     }
 
-    MPI_Gather(my_hostname, hostname_buffer_length, MPI_BYTE, hostnames,
-               hostname_buffer_length, MPI_BYTE, 0, MPI_COMM_WORLD);
+    smpi_gather(my_hostname, hostnames, hostname_buffer_length, 0);
 
     if (nodeID == 0) {
       FILE *ranklog = NULL;
@@ -783,8 +786,7 @@ void engine_config(int restart, int fof, struct engine *e,
 
 /* Reduce the total mass */
 #ifdef WITH_MPI
-    MPI_Allreduce(MPI_IN_PLACE, &e->total_mass, 1, MPI_DOUBLE, MPI_SUM,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(&e->total_mass, &e->total_mass, 1, SMPI_DOUBLE, SMPI_SUM);
 #endif
 
 #if defined(WITH_CSDS)
@@ -867,23 +869,9 @@ void engine_config(int restart, int fof, struct engine *e,
     e->restart_next = getticks() + e->restart_dt;
   }
 
-/* Construct types for MPI communications */
 #ifdef WITH_MPI
-  part_create_mpi_types();
-  multipole_create_mpi_types();
-  stats_create_mpi_type();
-  proxy_create_mpi_type();
   task_create_mpi_comms();
-#ifdef WITH_FOF
-  fof_create_mpi_types();
-#endif /* WITH_FOF */
-#endif /* WITH_MPI */
-
-  if (!fof) {
-
-    /* Initialise the collection group. */
-    collectgroup_init();
-  }
+#endif
 
   /* Initialize the threadpool. */
   threadpool_init(&e->threadpool, nr_pool_threads);
@@ -922,13 +910,6 @@ void engine_config(int restart, int fof, struct engine *e,
   /* Init the scheduler. */
   scheduler_init(&e->sched, e->s, maxtasks, nr_queues,
                  (e->policy & scheduler_flag_steal), e->nodeID, &e->threadpool);
-
-  /* Maximum size of MPI task messages, in KB, that should not be buffered,
-   * that is sent using MPI_Issend, not MPI_Isend. 4Mb by default. Can be
-   * changed on restart.
-   */
-  e->sched.mpi_message_limit =
-      parser_get_opt_param_int(params, "Scheduler:mpi_message_limit", 4) * 1024;
 
   if (restart) {
 

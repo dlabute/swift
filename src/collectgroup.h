@@ -77,7 +77,6 @@ struct collectgroup1 {
 #endif
 };
 
-void collectgroup_init(void);
 void collectgroup1_apply(const struct collectgroup1 *grp1, struct engine *e);
 void collectgroup1_init(
     struct collectgroup1 *grp1, size_t updated, size_t g_updated,
@@ -94,7 +93,4 @@ void collectgroup1_init(
     const struct star_formation_history sfh, float runtime,
     int flush_lightcone_maps, double deadtime, float csds_file_size_gb);
 void collectgroup1_reduce(struct collectgroup1 *grp1);
-#ifdef WITH_MPI
-void mpicollect_free_MPI_type(void);
-#endif
 #endif /* SWIFT_COLLECTGROUP_H */

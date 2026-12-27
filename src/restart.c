@@ -25,6 +25,10 @@
 /* Config parameters. */
 #include <config.h>
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Standard headers. */
 #include "engine.h"
 #include "error.h"
@@ -150,15 +154,13 @@ void restart_write(struct engine *e, const char *filename) {
     }
 
     /* Distribute the OST information. */
-    MPI_Bcast(&ost_infos, sizeof(struct swift_ost_store), MPI_BYTE, 0,
-              MPI_COMM_WORLD);
+    smpi_bcast(&ost_infos, sizeof(ost_infos), 0);
 
     /* Need to make space for the OSTs and copy those locally. If the count is
      * zero this is probably not a lustre mount. */
     if (ost_infos.count > 0) {
       if (e->nodeID != 0) swift_ost_store_alloc(&ost_infos, ost_infos.size);
-      MPI_Bcast(ost_infos.infos, sizeof(struct swift_ost_info) * ost_infos.size,
-                MPI_BYTE, 0, MPI_COMM_WORLD);
+      smpi_bcast(ost_infos.infos, sizeof(*ost_infos.infos) * ost_infos.size, 0);
 
       /* We now know how many OSTs are available, each rank should attempt to
        * use a different one, but overtime we should try not to use the same

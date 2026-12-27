@@ -39,8 +39,8 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-
-#include <mpi.h>
+#include "smpi.h"
+#include <pthread.h>
 #endif
 
 #ifdef HAVE_LIBNUMA
@@ -325,8 +325,7 @@ void engine_repartition_trigger(struct engine *e) {
           e->usertime_last_step, e->systime_last_step, (double)resident,
           e->local_deadtime / (e->nr_threads * e->wallclock_time)};
       double timemems[e->nr_nodes * 4];
-      MPI_Gather(timemem, 4, MPI_DOUBLE, timemems, 4, MPI_DOUBLE, 0,
-                 MPI_COMM_WORLD);
+      smpi_gather(timemem, timemems, sizeof(timemem), 0);
       if (e->nodeID == 0) {
 
         /* Get the range and mean of the two CPU times and memory. */
@@ -457,7 +456,7 @@ void engine_repartition_trigger(struct engine *e) {
       }
 
       /* All nodes do this together, so send to other ranks. */
-      MPI_Bcast(&e->forcerepart, 1, MPI_INT, 0, MPI_COMM_WORLD);
+      smpi_bcast(&e->forcerepart, sizeof(e->forcerepart), 0);
     }
 
     /* Remember we did this. */
@@ -565,11 +564,9 @@ void engine_exchange_top_multipoles(struct engine *e) {
    * each multipole is only present once, the bit-by-bit XOR will
    * create the desired result.
    */
-  int err = MPI_Allreduce(MPI_IN_PLACE, e->s->multipoles_top, e->s->nr_cells,
-                          multipole_mpi_type, multipole_mpi_reduce_op,
-                          MPI_COMM_WORLD);
-  if (err != MPI_SUCCESS)
-    mpi_error(err, "Failed to all-reduce the top-level multipoles.");
+  smpi_allreduce_custom(e->s->multipoles_top, e->s->multipoles_top,
+                        e->s->nr_cells, sizeof(*e->s->multipoles_top),
+                        gravity_tensors_reduce);
 
 #ifdef SWIFT_DEBUG_CHECKS
   long long counter = 0;
@@ -614,8 +611,6 @@ void engine_exchange_proxy_multipoles(struct engine *e) {
   /* Start by counting the number of cells to send and receive */
   int count_send_cells = 0;
   int count_recv_cells = 0;
-  int count_send_requests = 0;
-  int count_recv_requests = 0;
 
   /* Loop over the proxies. */
   for (int pid = 0; pid < e->nr_proxies; pid++) {
@@ -623,11 +618,6 @@ void engine_exchange_proxy_multipoles(struct engine *e) {
     /* Get a handle on the proxy. */
     const struct proxy *p = &e->proxies[pid];
 
-    /* Now collect the number of requests associated */
-    count_recv_requests += p->nr_cells_in;
-    count_send_requests += p->nr_cells_out;
-
-    /* And the actual number of things we are going to ship */
     for (int k = 0; k < p->nr_cells_in; k++)
       count_recv_cells += p->cells_in[k]->mpi.pcell_size;
 
@@ -648,13 +638,7 @@ void engine_exchange_proxy_multipoles(struct engine *e) {
                      count_recv_cells * sizeof(struct gravity_tensors)) != 0)
     error("Unable to allocate memory for multipole transactions");
 
-  /* Also allocate the MPI requests */
-  const int count_requests = count_send_requests + count_recv_requests;
-  MPI_Request *requests =
-      (MPI_Request *)malloc(sizeof(MPI_Request) * count_requests);
-  if (requests == NULL) error("Unable to allocate memory for MPI requests");
-
-  int this_request = 0;
+  SMPIBatch batch = SMPI_BATCH_INITIALIZER;
   int this_recv = 0;
   int this_send = 0;
 
@@ -668,14 +652,14 @@ void engine_exchange_proxy_multipoles(struct engine *e) {
 
       const int num_elements = p->cells_in[k]->mpi.pcell_size;
 
-      /* Receive everything */
-      MPI_Irecv(&buffer_recv[this_recv], num_elements, multipole_mpi_type,
-                p->cells_in[k]->nodeID, p->cells_in[k]->mpi.tag, MPI_COMM_WORLD,
-                &requests[this_request]);
+      const SMPIEnvelope envelope = {.peer_rank = p->cells_in[k]->nodeID,
+                                     .message_tag = p->cells_in[k]->mpi.tag,
+                                     .message_context = NULL};
+      smpi_batch_recv(&batch, envelope, &buffer_recv[this_recv],
+                      num_elements * sizeof(*buffer_recv));
 
       /* Move to the next slot in the buffers */
       this_recv += num_elements;
-      this_request++;
     }
 
     /* Loop over the proxies to issue the sends. */
@@ -687,30 +671,20 @@ void engine_exchange_proxy_multipoles(struct engine *e) {
       /* Let's pack everything recursively */
       cell_pack_multipoles(p->cells_out[k], &buffer_send[this_send]);
 
-      /* Send everything (note the use of cells_in[0] to get the correct node
-       * ID. */
-      MPI_Isend(&buffer_send[this_send], num_elements, multipole_mpi_type,
-                p->cells_in[0]->nodeID, p->cells_out[k]->mpi.tag,
-                MPI_COMM_WORLD, &requests[this_request]);
+      /* The incoming cells identify the remote rank. */
+      const SMPIEnvelope envelope = {.peer_rank = p->cells_in[0]->nodeID,
+                                     .message_tag = p->cells_out[k]->mpi.tag,
+                                     .message_context = NULL};
+      smpi_batch_send(&batch, envelope, &buffer_send[this_send],
+                      num_elements * sizeof(*buffer_send));
 
       /* Move to the next slot in the buffers */
       this_send += num_elements;
-      this_request++;
     }
   }
 
-  /* Wait for all the requests to arrive home */
-  MPI_Status *stats = (MPI_Status *)malloc(count_requests * sizeof(MPI_Status));
-  int res;
-  if ((res = MPI_Waitall(count_requests, requests, stats)) != MPI_SUCCESS) {
-    for (int k = 0; k < count_requests; ++k) {
-      char buff[MPI_MAX_ERROR_STRING];
-      MPI_Error_string(stats[k].MPI_ERROR, buff, &res);
-      message("request from source %i, tag %i has error '%s'.",
-              stats[k].MPI_SOURCE, stats[k].MPI_TAG, buff);
-    }
-    error("Failed during waitall for multipole data.");
-  }
+  /* Wait for all transfers before unpacking or releasing either buffer. */
+  smpi_batch_wait(&batch);
 
   /* Let's now unpack the multipoles at the right place */
   this_recv = 0;
@@ -745,10 +719,8 @@ void engine_exchange_proxy_multipoles(struct engine *e) {
   }
 
   /* Free everything */
-  free(stats);
   free(buffer_send);
   free(buffer_recv);
-  free(requests);
 
   /* How much time did this take? */
   if (e->verbose)
@@ -1129,8 +1101,7 @@ void engine_print_task_counts(const struct engine *e) {
     /* check that the global number of sends matches the global number of
        recvs */
     int global_counts[2] = {counts[task_type_send], counts[task_type_recv]};
-    MPI_Allreduce(MPI_IN_PLACE, global_counts, 2, MPI_INT, MPI_SUM,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(global_counts, global_counts, 2, SMPI_INT, SMPI_SUM);
     if (global_counts[0] != global_counts[1])
       error("Missing communications (%i sends, %i recvs)!", global_counts[0],
             global_counts[1]);
@@ -1425,8 +1396,7 @@ void engine_rebuild(struct engine *e, const int repartitioned,
       (long long)(e->s->nr_sinks - e->s->nr_extra_sinks),
       (long long)(e->s->nr_bparts - e->s->nr_extra_bparts)};
 #ifdef WITH_MPI
-  MPI_Allreduce(MPI_IN_PLACE, num_particles, 5, MPI_LONG_LONG, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_allreduce(num_particles, num_particles, 5, SMPI_LONG_LONG, SMPI_SUM);
 #endif
   e->total_nr_parts = num_particles[0];
   e->total_nr_gparts = num_particles[1];
@@ -1435,13 +1405,11 @@ void engine_rebuild(struct engine *e, const int repartitioned,
   e->total_nr_bparts = num_particles[4];
 
 #ifdef WITH_MPI
-  MPI_Allreduce(MPI_IN_PLACE, &e->s->min_a_grav, 1, MPI_FLOAT, MPI_MIN,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &e->s->max_softening, 1, MPI_FLOAT, MPI_MAX,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, e->s->max_mpole_power,
-                SELF_GRAVITY_MULTIPOLE_ORDER + 1, MPI_FLOAT, MPI_MAX,
-                MPI_COMM_WORLD);
+  smpi_allreduce(&e->s->min_a_grav, &e->s->min_a_grav, 1, SMPI_FLOAT, SMPI_MIN);
+  smpi_allreduce(&e->s->max_softening, &e->s->max_softening, 1, SMPI_FLOAT,
+                 SMPI_MAX);
+  smpi_allreduce(e->s->max_mpole_power, e->s->max_mpole_power,
+                 SELF_GRAVITY_MULTIPOLE_ORDER + 1, SMPI_FLOAT, SMPI_MAX);
 #endif
 
   /* Flag that there are no inhibited particles */
@@ -1589,8 +1557,7 @@ int engine_prepare(struct engine *e) {
   const ticks tic3 = getticks();
 
 #ifdef WITH_MPI
-  MPI_Allreduce(MPI_IN_PLACE, &e->forcerebuild, 1, MPI_INT, MPI_MAX,
-                MPI_COMM_WORLD);
+  smpi_allreduce(&e->forcerebuild, &e->forcerebuild, 1, SMPI_INT, SMPI_MAX);
 #endif
 
   if (e->verbose)
@@ -1753,9 +1720,7 @@ void engine_print_stats(struct engine *e) {
   struct statistics global_stats;
   stats_init(&global_stats);
 
-  if (MPI_Reduce(&stats, &global_stats, 1, statistics_mpi_type,
-                 statistics_mpi_reduce_op, 0, MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to aggregate stats.");
+  smpi_reduce_custom(&stats, &global_stats, 1, sizeof(stats), stats_reduce, 0);
 #else
   struct statistics global_stats = stats;
 #endif
@@ -1992,8 +1957,8 @@ void engine_get_max_ids(struct engine *e) {
   e->max_parts_id = space_get_max_parts_id(e->s);
 
 #ifdef WITH_MPI
-  MPI_Allreduce(MPI_IN_PLACE, &e->max_parts_id, 1, MPI_LONG_LONG_INT, MPI_MAX,
-                MPI_COMM_WORLD);
+  smpi_allreduce(&e->max_parts_id, &e->max_parts_id, 1, SMPI_LONG_LONG,
+                 SMPI_MAX);
 #endif
 }
 
@@ -2011,8 +1976,8 @@ void engine_synchronize_times(struct engine *e) {
   const ticks tic_start = getticks();
 
   /* Collect which top-level cells have been updated */
-  MPI_Allreduce(MPI_IN_PLACE, e->s->cells_top_updated, e->s->nr_cells, MPI_CHAR,
-                MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(e->s->cells_top_updated, e->s->cells_top_updated,
+                 e->s->nr_cells, SMPI_CHAR, SMPI_SUM);
 
   /* Activate tend communications involving the cells that have changed. */
   for (int i = 0; i < e->s->nr_cells; ++i) {
@@ -2643,7 +2608,7 @@ int engine_step(struct engine *e) {
 #if defined(SWIFT_MPIUSE_REPORTS) && defined(WITH_MPI)
   /* We may want to compare times across ranks, so make sure all steps start
    * at the same time, just different ticks. */
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 #endif
   e->tic_step = getticks();
 
@@ -2832,8 +2797,8 @@ int engine_step(struct engine *e) {
 
     long long total_nr_active_gparts = nr_active_gparts;
 #ifdef WITH_MPI
-    MPI_Allreduce(MPI_IN_PLACE, &total_nr_active_gparts, 1, MPI_LONG_LONG_INT,
-                  MPI_SUM, MPI_COMM_WORLD);
+    smpi_allreduce(&total_nr_active_gparts, &total_nr_active_gparts, 1,
+                   SMPI_LONG_LONG, SMPI_SUM);
 #endif
 
     if (e->verbose)
@@ -3249,9 +3214,8 @@ void engine_collect_stars_counter(struct engine *e) {
   /* Get number of sparticles for each rank */
   size_t *n_sparts = (size_t *)malloc(e->nr_nodes * sizeof(size_t));
 
-  int err = MPI_Allgather(&e->s->nr_sparts_foreign, 1, MPI_UNSIGNED_LONG,
-                          n_sparts, 1, MPI_UNSIGNED_LONG, MPI_COMM_WORLD);
-  if (err != MPI_SUCCESS) error("Communication failed");
+  smpi_allgather(&e->s->nr_sparts_foreign, n_sparts,
+                 sizeof(e->s->nr_sparts_foreign));
 
   /* Compute derivated quantities */
   int total = 0;
@@ -3266,10 +3230,8 @@ void engine_collect_stars_counter(struct engine *e) {
   /* Get all sparticles */
   struct spart *sparts =
       (struct spart *)swift_malloc("sparts", total * sizeof(struct spart));
-  err = MPI_Allgatherv(e->s->sparts_foreign, e->s->nr_sparts_foreign,
-                       spart_mpi_type, sparts, n_sparts_int, displs,
-                       spart_mpi_type, MPI_COMM_WORLD);
-  if (err != MPI_SUCCESS) error("Communication failed");
+  smpi_allgatherv(e->s->sparts_foreign, sparts, n_sparts_int, displs,
+                  sizeof(*sparts));
 
   /* Reset counters */
   for (size_t i = 0; i < e->s->nr_sparts_foreign; i++) {
@@ -3837,8 +3799,7 @@ void engine_recompute_displacement_constraint(struct engine *e) {
                                         FLT_MAX};
 
 #ifdef WITH_MPI
-    MPI_Allreduce(MPI_IN_PLACE, min_mass, swift_type_count, MPI_FLOAT, MPI_MIN,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(min_mass, min_mass, swift_type_count, SMPI_FLOAT, SMPI_MIN);
 #endif
 
 #ifdef SWIFT_DEBUG_CHECKS
@@ -3862,8 +3823,7 @@ void engine_recompute_displacement_constraint(struct engine *e) {
                                         e->s->sum_spart_vel_norm,
                                         0.f};
 #ifdef WITH_MPI
-    MPI_Allreduce(MPI_IN_PLACE, vel_norm, swift_type_count, MPI_FLOAT, MPI_SUM,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(vel_norm, vel_norm, swift_type_count, SMPI_FLOAT, SMPI_SUM);
 #endif
 
     /* Get the counts of each particle types */
@@ -4050,13 +4010,7 @@ void engine_clean(struct engine *e, const int fof, const int restart) {
   free(e->proxy_ind);
   free(e->proxies);
 
-  /* Free types */
-  part_free_mpi_types();
-  multipole_free_mpi_types();
-  stats_free_mpi_type();
-  proxy_free_mpi_type();
   task_free_mpi_comms();
-  if (!fof) mpicollect_free_MPI_type();
 #endif
 
   /* Close files */

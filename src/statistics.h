@@ -146,11 +146,7 @@ void stats_init(struct statistics *s);
 void stats_finalize(struct statistics *s);
 
 #ifdef WITH_MPI
-extern MPI_Datatype statistics_mpi_type;
-extern MPI_Op statistics_mpi_reduce_op;
-
-void stats_create_mpi_type(void);
-void stats_free_mpi_type(void);
+void stats_reduce(const void *input, void *inout, size_t count);
 #endif
 
 #endif /* SWIFT_STATISTICS_H */

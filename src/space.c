@@ -33,7 +33,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -1063,10 +1063,10 @@ void space_collect_mean_masses(struct space *s, int verbose) {
                  s);
 
 #ifdef WITH_MPI
-  MPI_Allreduce(MPI_IN_PLACE, s->initial_mean_mass_particles, swift_type_count,
-                MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, s->initial_count_particles, swift_type_count,
-                MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(s->initial_mean_mass_particles, s->initial_mean_mass_particles,
+                 swift_type_count, SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(s->initial_count_particles, s->initial_count_particles,
+                 swift_type_count, SMPI_LONG_LONG, SMPI_SUM);
 #endif
 
   /* Get means
@@ -1758,30 +1758,28 @@ void space_remap_ids(struct space *s, int nr_nodes, int verbose) {
                                     local_nr_nuparts - local_nr_dm_background
                               : 0;
 
-  /* Get the global offsets */
-  long long offset_parts = 0;
-  long long offset_sinks = 0;
-  long long offset_sparts = 0;
-  long long offset_bparts = 0;
-  long long offset_dm = 0;
-  long long offset_dm_background = 0;
-  long long offset_nuparts = 0;
+  /* Compute all particle offsets in one collective. */
+  size_t offsets[swift_type_count] = {0};
 #ifdef WITH_MPI
-  MPI_Exscan(&local_nr_parts, &offset_parts, 1, MPI_LONG_LONG_INT, MPI_SUM,
-             MPI_COMM_WORLD);
-  MPI_Exscan(&local_nr_sinks, &offset_sinks, 1, MPI_LONG_LONG_INT, MPI_SUM,
-             MPI_COMM_WORLD);
-  MPI_Exscan(&local_nr_sparts, &offset_sparts, 1, MPI_LONG_LONG_INT, MPI_SUM,
-             MPI_COMM_WORLD);
-  MPI_Exscan(&local_nr_bparts, &offset_bparts, 1, MPI_LONG_LONG_INT, MPI_SUM,
-             MPI_COMM_WORLD);
-  MPI_Exscan(&local_nr_dm, &offset_dm, 1, MPI_LONG_LONG_INT, MPI_SUM,
-             MPI_COMM_WORLD);
-  MPI_Exscan(&local_nr_dm_background, &offset_dm_background, 1,
-             MPI_LONG_LONG_INT, MPI_SUM, MPI_COMM_WORLD);
-  MPI_Exscan(&local_nr_nuparts, &offset_nuparts, 1, MPI_LONG_LONG_INT, MPI_SUM,
-             MPI_COMM_WORLD);
+  const size_t counts[swift_type_count] = {
+      [swift_type_gas] = s->nr_parts,
+      [swift_type_sink] = s->nr_sinks,
+      [swift_type_stars] = s->nr_sparts,
+      [swift_type_black_hole] = s->nr_bparts,
+      [swift_type_dark_matter] = local_nr_dm,
+      [swift_type_dark_matter_background] = local_nr_dm_background,
+      [swift_type_neutrino] = local_nr_nuparts};
+  smpi_exscan_sum(counts, offsets, swift_type_count);
 #endif
+
+  /* Particle IDs use signed offsets. */
+  long long offset_parts = offsets[swift_type_gas];
+  long long offset_sinks = offsets[swift_type_sink];
+  long long offset_sparts = offsets[swift_type_stars];
+  long long offset_bparts = offsets[swift_type_black_hole];
+  long long offset_dm = offsets[swift_type_dark_matter];
+  long long offset_dm_background = offsets[swift_type_dark_matter_background];
+  long long offset_nuparts = offsets[swift_type_neutrino];
 
   /* Total number of particles of each kind */
   long long total_dm = offset_dm + local_nr_dm;
@@ -1795,14 +1793,12 @@ void space_remap_ids(struct space *s, int nr_nodes, int verbose) {
 
 #ifdef WITH_MPI
   /* The last rank now has the correct total, let's broadcast this back */
-  MPI_Bcast(&total_dm, 1, MPI_LONG_LONG_INT, nr_nodes - 1, MPI_COMM_WORLD);
-  MPI_Bcast(&total_parts, 1, MPI_LONG_LONG_INT, nr_nodes - 1, MPI_COMM_WORLD);
-  MPI_Bcast(&total_sinks, 1, MPI_LONG_LONG_INT, nr_nodes - 1, MPI_COMM_WORLD);
-  MPI_Bcast(&total_sparts, 1, MPI_LONG_LONG_INT, nr_nodes - 1, MPI_COMM_WORLD);
-  MPI_Bcast(&total_bparts, 1, MPI_LONG_LONG_INT, nr_nodes - 1, MPI_COMM_WORLD);
-  MPI_Bcast(&total_nuparts, 1, MPI_LONG_LONG_INT, nr_nodes - 1, MPI_COMM_WORLD);
-  // MPI_Bcast(&total_dm_background, 1, MPI_LONG_LONG_INT, nr_nodes - 1,
-  // MPI_COMM_WORLD);
+  smpi_bcast(&total_dm, sizeof(total_dm), nr_nodes - 1);
+  smpi_bcast(&total_parts, sizeof(total_parts), nr_nodes - 1);
+  smpi_bcast(&total_sinks, sizeof(total_sinks), nr_nodes - 1);
+  smpi_bcast(&total_sparts, sizeof(total_sparts), nr_nodes - 1);
+  smpi_bcast(&total_bparts, sizeof(total_bparts), nr_nodes - 1);
+  smpi_bcast(&total_nuparts, sizeof(total_nuparts), nr_nodes - 1);
 #endif
 
   /* Let's order the particles
@@ -2122,11 +2118,9 @@ void space_check_cosmology(struct space *s, const struct cosmology *cosmo,
   double total_mass_cdm;
   double total_mass_b;
   double total_mass_nu;
-  MPI_Reduce(&mass_cdm, &total_mass_cdm, 1, MPI_DOUBLE, MPI_SUM, 0,
-             MPI_COMM_WORLD);
-  MPI_Reduce(&mass_b, &total_mass_b, 1, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
-  MPI_Reduce(&mass_nu, &total_mass_nu, 1, MPI_DOUBLE, MPI_SUM, 0,
-             MPI_COMM_WORLD);
+  smpi_reduce(&mass_cdm, &total_mass_cdm, 1, SMPI_DOUBLE, SMPI_SUM, 0);
+  smpi_reduce(&mass_b, &total_mass_b, 1, SMPI_DOUBLE, SMPI_SUM, 0);
+  smpi_reduce(&mass_nu, &total_mass_nu, 1, SMPI_DOUBLE, SMPI_SUM, 0);
 #else
   double total_mass_cdm = mass_cdm;
   double total_mass_b = mass_b;

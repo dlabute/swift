@@ -25,7 +25,7 @@
 #if defined(HAVE_HDF5) && defined(WITH_MPI) && defined(HAVE_PARALLEL_HDF5)
 
 /* MPI headers. */
-#include <mpi.h>
+#include "smpi.h"
 
 /* Includes. */
 #include "ic_info.h"

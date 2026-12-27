@@ -22,7 +22,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -284,9 +284,8 @@ void mpi_mesh_local_patches_to_slices(const int N, const int local_n0,
 #if defined(WITH_MPI) && defined(HAVE_MPI_FFTW)
 
   /* Determine rank, number of ranks */
-  int nr_nodes, nodeID;
-  MPI_Comm_size(MPI_COMM_WORLD, &nr_nodes);
-  MPI_Comm_rank(MPI_COMM_WORLD, &nodeID);
+  const int nr_nodes = smpi_get_size();
+  const int nodeID = smpi_get_rank();
 
   ticks tic = getticks();
 
@@ -350,7 +349,7 @@ void mpi_mesh_local_patches_to_slices(const int N, const int local_n0,
 
   /* Get width of the slice on each rank */
   int *slice_width = (int *)malloc(sizeof(int) * nr_nodes);
-  MPI_Allgather(&local_n0, 1, MPI_INT, slice_width, 1, MPI_INT, MPI_COMM_WORLD);
+  smpi_allgather(&local_n0, slice_width, sizeof(local_n0));
 
   /* Determine offset to the slice on each rank */
   int *slice_offset = (int *)malloc(sizeof(int) * nr_nodes);
@@ -416,8 +415,7 @@ void mpi_mesh_local_patches_to_slices(const int N, const int local_n0,
 
   /* Determine how many requests we'll receive from each MPI rank */
   size_t *nr_recv = (size_t *)malloc(sizeof(size_t) * nr_nodes);
-  MPI_Alltoall(nr_send, sizeof(size_t), MPI_BYTE, nr_recv, sizeof(size_t),
-               MPI_BYTE, MPI_COMM_WORLD);
+  smpi_alltoall(nr_send, nr_recv, sizeof(*nr_send));
   size_t nr_recv_tot = 0;
   for (int i = 0; i < nr_nodes; i++) {
     nr_recv_tot += nr_recv[i];
@@ -755,10 +753,8 @@ void mpi_mesh_fetch_potential(const int N, const double fac,
 
 #if defined(WITH_MPI) && defined(HAVE_MPI_FFTW)
 
-  /* Determine rank, number of MPI ranks */
-  int nr_nodes, nodeID;
-  MPI_Comm_size(MPI_COMM_WORLD, &nr_nodes);
-  MPI_Comm_rank(MPI_COMM_WORLD, &nodeID);
+  /* Determine the number of MPI ranks */
+  const int nr_nodes = smpi_get_size();
 
   ticks tic = getticks();
 
@@ -813,7 +809,7 @@ void mpi_mesh_fetch_potential(const int N, const double fac,
 
   /* Get width of the mesh slice on each rank */
   int *slice_width = (int *)malloc(sizeof(int) * nr_nodes);
-  MPI_Allgather(&local_n0, 1, MPI_INT, slice_width, 1, MPI_INT, MPI_COMM_WORLD);
+  smpi_allgather(&local_n0, slice_width, sizeof(local_n0));
 
   /* Determine first mesh x coordinate stored on each rank */
   int *slice_offset = (int *)malloc(sizeof(int) * nr_nodes);
@@ -877,8 +873,7 @@ void mpi_mesh_fetch_potential(const int N, const double fac,
 
   /* Determine how many requests we'll receive from each MPI rank */
   size_t *nr_recv = (size_t *)malloc(sizeof(size_t) * nr_nodes);
-  MPI_Alltoall(nr_send, sizeof(size_t), MPI_BYTE, nr_recv, sizeof(size_t),
-               MPI_BYTE, MPI_COMM_WORLD);
+  smpi_alltoall(nr_send, nr_recv, sizeof(*nr_send));
   size_t nr_recv_tot = 0;
   for (int i = 0; i < nr_nodes; i++) {
     nr_recv_tot += nr_recv[i];

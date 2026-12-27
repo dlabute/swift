@@ -30,7 +30,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -73,70 +73,12 @@ struct task_dependency {
 
 #ifdef WITH_MPI
 
-/**
- * @brief Define the #task_dependency for MPI.
- *
- * @param tstype The MPI_Datatype to initialize.
- */
-static void task_dependency_define(MPI_Datatype *tstype) {
-  const int count = 14;
-  int blocklens[count];
-  MPI_Datatype types[count];
-  MPI_Aint disps[count];
+/* Merge the dependencies and link counts for each task. */
+static void task_dependency_sum(const void *input, void *inout, size_t count) {
+  const struct task_dependency *in = input;
+  struct task_dependency *out = inout;
 
-  for (int i = 0; i < count; i++) {
-    types[i] = MPI_INT;
-  }
-
-  disps[0] = offsetof(struct task_dependency, type_in);
-  blocklens[0] = 1;
-  disps[1] = offsetof(struct task_dependency, subtype_in);
-  blocklens[1] = 1;
-  disps[2] = offsetof(struct task_dependency, implicit_in);
-  blocklens[2] = 1;
-  disps[3] = offsetof(struct task_dependency, task_in_is_top);
-  blocklens[3] = 1;
-  disps[4] = offsetof(struct task_dependency, task_in_is_hydro_super);
-  blocklens[4] = 1;
-  disps[5] = offsetof(struct task_dependency, task_in_is_grav_super);
-  blocklens[5] = 1;
-
-  disps[6] = offsetof(struct task_dependency, type_out);
-  blocklens[6] = MAX_NUMBER_DEP;
-  disps[7] = offsetof(struct task_dependency, subtype_out);
-  blocklens[7] = MAX_NUMBER_DEP;
-  disps[8] = offsetof(struct task_dependency, implicit_out);
-  blocklens[8] = MAX_NUMBER_DEP;
-  disps[9] = offsetof(struct task_dependency, task_out_is_top);
-  blocklens[9] = MAX_NUMBER_DEP;
-  disps[10] = offsetof(struct task_dependency, task_out_is_hydro_super);
-  blocklens[10] = MAX_NUMBER_DEP;
-  disps[11] = offsetof(struct task_dependency, task_out_is_grav_super);
-  blocklens[11] = MAX_NUMBER_DEP;
-
-  disps[12] = offsetof(struct task_dependency, number_link);
-  blocklens[12] = MAX_NUMBER_DEP;
-  disps[13] = offsetof(struct task_dependency, number_rank);
-  blocklens[13] = MAX_NUMBER_DEP;
-
-  MPI_Type_create_struct(count, blocklens, disps, types, tstype);
-  MPI_Type_commit(tstype);
-}
-
-/**
- * @brief Sum operator of #task_dependency for MPI.
- *
- * @param in_p The #task_dependency to add.
- * @param out_p The #task_dependency where in_p is added.
- * @param len The length of the arrays.
- * @param type The MPI datatype.
- */
-static void task_dependency_sum(void *in_p, void *out_p, int *len,
-                                MPI_Datatype *type) {
-  struct task_dependency *in = (struct task_dependency *)in_p;
-  struct task_dependency *out = (struct task_dependency *)out_p;
-
-  for (int i = 0; i < *len; i++) {
+  for (size_t i = 0; i < count; ++i) {
     for (int j = 0; j < MAX_NUMBER_DEP; j++) {
       if (in[i].number_link[j] == -1) {
         break;
@@ -203,16 +145,14 @@ static void task_dependency_sum(void *in_p, void *out_p, int *len,
       out[i].task_in_is_grav_super =
           min(out[i].task_in_is_grav_super, in[i].task_in_is_grav_super);
 
-      out[i].task_out_is_top[j] =
-          min(out[i].task_out_is_top[j], in[i].task_out_is_top[j]);
-      out[i].task_out_is_hydro_super[j] = min(out[i].task_out_is_hydro_super[j],
+      out[i].task_out_is_top[k] =
+          min(out[i].task_out_is_top[k], in[i].task_out_is_top[j]);
+      out[i].task_out_is_hydro_super[k] = min(out[i].task_out_is_hydro_super[k],
                                               in[i].task_out_is_hydro_super[j]);
-      out[i].task_out_is_grav_super[j] = min(out[i].task_out_is_grav_super[j],
+      out[i].task_out_is_grav_super[k] = min(out[i].task_out_is_grav_super[k],
                                              in[i].task_out_is_grav_super[j]);
     }
   }
-
-  (void)type;
 }
 
 #endif
@@ -455,13 +395,6 @@ void scheduler_write_dependencies(struct scheduler *s, int verbose, int step) {
   }
 
 #ifdef WITH_MPI
-  /* create MPI operator */
-  MPI_Datatype dependency_data_type;
-  task_dependency_define(&dependency_data_type);
-
-  MPI_Op dependency_sum;
-  MPI_Op_create(task_dependency_sum, /* commute */ 1, &dependency_sum);
-
   /* create recv buffer */
   struct task_dependency *recv = NULL;
   int *recv_exists = NULL;
@@ -482,13 +415,10 @@ void scheduler_write_dependencies(struct scheduler *s, int verbose, int step) {
   }
 
   /* Do the reduction */
-  int test = MPI_Reduce(task_dep, recv, nber_tasks, dependency_data_type,
-                        dependency_sum, 0, MPI_COMM_WORLD);
-  if (test != MPI_SUCCESS) error("MPI reduce failed");
+  smpi_reduce_custom(task_dep, recv, nber_tasks, sizeof(*task_dep),
+                     task_dependency_sum, 0);
 
-  test = MPI_Reduce(task_exists, recv_exists, nber_tasks, MPI_INT, MPI_SUM, 0,
-                    MPI_COMM_WORLD);
-  if (test != MPI_SUCCESS) error("MPI reduce failed");
+  smpi_reduce(task_exists, recv_exists, nber_tasks, SMPI_INT, SMPI_SUM, 0);
 
   /* free some memory */
   if (s->nodeID == 0) {
@@ -655,8 +585,7 @@ void scheduler_write_dependencies(struct scheduler *s, int verbose, int step) {
     /* Get the number of unlocks from all the ranks */
     int nr_unlocks = s->nr_unlocks;
 #ifdef WITH_MPI
-    MPI_Allreduce(MPI_IN_PLACE, &nr_unlocks, 1, MPI_INT, MPI_SUM,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(&nr_unlocks, &nr_unlocks, 1, SMPI_INT, SMPI_SUM);
 #endif
 
     if (s->nodeID == 0 && count_total != nr_unlocks) {
@@ -670,10 +599,6 @@ void scheduler_write_dependencies(struct scheduler *s, int verbose, int step) {
   free(task_dep);
   free(task_exists);
   free(task_has_deps);
-#ifdef WITH_MPI
-  MPI_Type_free(&dependency_data_type);
-  MPI_Op_free(&dependency_sum);
-#endif
 
   if (verbose)
     message("Printing task graph took %.3f %s.",

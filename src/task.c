@@ -34,7 +34,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -46,7 +46,6 @@
 #include "error.h"
 #include "inline.h"
 #include "lock.h"
-#include "mpiuse.h"
 
 /* Task type names. */
 const char *taskID_names[task_type_count] = {
@@ -180,8 +179,8 @@ const char *task_category_names[task_category_count] = {
     "RT",          "CSDS"};
 
 #ifdef WITH_MPI
-/* MPI communicators for the subtypes. */
-MPI_Comm subtaskMPI_comms[task_subtype_count];
+/* SMPI message contexts for the subtypes. */
+SMPIMessageContext subtask_message_contexts[task_subtype_count];
 #endif
 
 /**
@@ -721,10 +720,6 @@ int task_lock(struct task *t) {
   const enum task_types type = t->type;
   const enum task_subtypes subtype = t->subtype;
   struct cell *ci = t->ci, *cj = t->cj;
-#ifdef WITH_MPI
-  int res = 0, err = 0;
-  MPI_Status stat;
-#endif
 
   switch (type) {
 
@@ -732,23 +727,8 @@ int task_lock(struct task *t) {
     case task_type_recv:
     case task_type_send:
 #ifdef WITH_MPI
-      /* Check the status of the MPI request. */
-      if ((err = MPI_Test(&t->req, &res, &stat)) != MPI_SUCCESS) {
-        char buff[MPI_MAX_ERROR_STRING];
-        int len;
-        MPI_Error_string(err, buff, &len);
-        error(
-            "Failed to test request on send/recv task (type=%s/%s tag=%lld, "
-            "%s).",
-            taskID_names[t->type], subtaskID_names[t->subtype], t->flags, buff);
-      }
-
-      /* And log deactivation, if logging enabled. */
-      if (res) {
-        mpiuse_log_allocation(t->type, t->subtype, &t->req, 0, 0, 0, 0);
-      }
-
-      return res;
+      /* SMPI only queues completed transfers. */
+      return 1;
 #else
       error("SWIFT was not compiled with MPI support.");
 #endif
@@ -1268,21 +1248,17 @@ void task_create_name_files(const char *file_prefix) {
 }
 
 #ifdef WITH_MPI
-/**
- * @brief Create global communicators for each of the subtasks.
- */
+/* Give each subtype its own tag space, in the same order on every rank. */
 void task_create_mpi_comms(void) {
   for (int i = 0; i < task_subtype_count; i++) {
-    MPI_Comm_dup(MPI_COMM_WORLD, &subtaskMPI_comms[i]);
+    subtask_message_contexts[i] = smpi_create_message_context();
   }
 }
-/**
- * @brief Create global communicators for each of the subtasks.
- */
+
+/* SMPI owns the contexts until shutdown. Drop the task layer's handles. */
 void task_free_mpi_comms(void) {
-  for (int i = 0; i < task_subtype_count; i++) {
-    MPI_Comm_free(&subtaskMPI_comms[i]);
-  }
+  for (int i = 0; i < task_subtype_count; i++)
+    subtask_message_contexts[i] = NULL;
 }
 #endif
 
@@ -1318,14 +1294,14 @@ void task_dump_all(struct engine *e, int step) {
       error("Could not create/erase file '%s'.", dumpfile);
     fclose(file_thread);
   }
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 
   for (int i = 0; i < e->nr_nodes; i++) {
 
     /* Rank 0 decides the index of the writing node, this happens
      * one-by-one. */
     int kk = i;
-    MPI_Bcast(&kk, 1, MPI_INT, 0, MPI_COMM_WORLD);
+    smpi_bcast(&kk, sizeof(kk), 0);
 
     if (i == engine_rank) {
 
@@ -1364,7 +1340,7 @@ void task_dump_all(struct engine *e, int step) {
     }
 
     /* And we wait for all to synchronize. */
-    MPI_Barrier(MPI_COMM_WORLD);
+    smpi_barrier();
   }
 
 #else
@@ -1511,38 +1487,14 @@ void task_dump_stats(const char *dumpfile, struct engine *e,
     /* Get these from all ranks for output from rank 0. Could wrap these into a
      * single operation. */
     size_t size = task_type_count * task_subtype_count;
-    int res =
-        MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : &sum[0][0]), &sum[0][0],
-                   size, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task sums");
-
-    res = MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : &tsum[0][0]),
-                     &tsum[0][0], size, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task tsums");
-
-    res = MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : &count[0][0]),
-                     &count[0][0], size, MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task counts");
-
-    res = MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : &min[0][0]), &min[0][0],
-                     size, MPI_DOUBLE, MPI_MIN, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task minima");
-
-    res = MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : &tmin[0][0]),
-                     &tmin[0][0], size, MPI_DOUBLE, MPI_MIN, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task minima");
-
-    res = MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : &max[0][0]), &max[0][0],
-                     size, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task maxima");
-
-    res = MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : &tmax[0][0]),
-                     &tmax[0][0], size, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task maxima");
-
-    res = MPI_Reduce((engine_rank == 0 ? MPI_IN_PLACE : total), total, 1,
-                     MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
-    if (res != MPI_SUCCESS) mpi_error(res, "Failed to reduce task total time");
+    smpi_reduce(&sum[0][0], &sum[0][0], size, SMPI_DOUBLE, SMPI_SUM, 0);
+    smpi_reduce(&tsum[0][0], &tsum[0][0], size, SMPI_DOUBLE, SMPI_SUM, 0);
+    smpi_reduce(&count[0][0], &count[0][0], size, SMPI_INT, SMPI_SUM, 0);
+    smpi_reduce(&min[0][0], &min[0][0], size, SMPI_DOUBLE, SMPI_MIN, 0);
+    smpi_reduce(&tmin[0][0], &tmin[0][0], size, SMPI_DOUBLE, SMPI_MIN, 0);
+    smpi_reduce(&max[0][0], &max[0][0], size, SMPI_DOUBLE, SMPI_MAX, 0);
+    smpi_reduce(&tmax[0][0], &tmax[0][0], size, SMPI_DOUBLE, SMPI_MAX, 0);
+    smpi_reduce(total, total, 1, SMPI_DOUBLE, SMPI_SUM, 0);
   }
 
   if (!allranks || (engine_rank == 0 && (allranks || header))) {

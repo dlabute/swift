@@ -31,7 +31,8 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
+#include <pthread.h>
 #endif
 
 /* This object's header. */
@@ -44,11 +45,6 @@
 #include "memuse.h"
 #include "space.h"
 #include "threadpool.h"
-
-#ifdef WITH_MPI
-/* MPI data type for the communications */
-MPI_Datatype pcell_mpi_type;
-#endif
 
 struct tag_mapper_data {
   int *tags_out, *tags_in;
@@ -107,8 +103,6 @@ void proxy_tags_exchange(struct proxy *proxies, int num_proxies,
 
 #ifdef WITH_MPI
 
-  /* ticks tic2 = getticks(); */
-
   /* Run through the cells and get the size of the tags that will be sent off.
    */
   int count_out = 0;
@@ -125,11 +119,13 @@ void proxy_tags_exchange(struct proxy *proxies, int num_proxies,
 
   /* Run through the proxies and get the count of incoming tags. */
   int count_in = 0;
+  size_t num_cells_in = 0;
   int *offset_in =
       (int *)swift_malloc("tags_offsets_in", s->nr_cells * sizeof(int));
   if (offset_in == NULL) error("Error allocating memory for tag offsets");
 
   for (int k = 0; k < num_proxies; k++) {
+    num_cells_in += proxies[k].nr_cells_in;
     for (int j = 0; j < proxies[k].nr_cells_in; j++) {
       offset_in[proxies[k].cells_in[j] - s->cells_top] = count_in;
       count_in += proxies[k].cells_in[j]->mpi.pcell_size;
@@ -155,89 +151,55 @@ void proxy_tags_exchange(struct proxy *proxies, int num_proxies,
                  s->cells_top, s->nr_cells, sizeof(struct cell),
                  threadpool_auto_chunk_size, &extra_data);
 
-  /* if (s->e->verbose) */
-  /*   message("Cell pack tags took %.3f %s.", */
-  /*           clocks_from_ticks(getticks() - tic2), clocks_getunit()); */
+  /* Unpack incoming tags while outgoing transfers are still active. */
+  SMPIBatch incoming = SMPI_BATCH_INITIALIZER;
+  SMPIBatch outgoing = SMPI_BATCH_INITIALIZER;
 
-  /* tic2 = getticks(); */
-
-  /* Allocate the incoming and outgoing request handles. */
-  int num_reqs_out = 0;
-  int num_reqs_in = 0;
-  for (int k = 0; k < num_proxies; k++) {
-    num_reqs_in += proxies[k].nr_cells_in;
-    num_reqs_out += proxies[k].nr_cells_out;
-  }
-  MPI_Request *reqs_in = NULL;
   int *cids_in = NULL;
-  if ((reqs_in = (MPI_Request *)malloc(sizeof(MPI_Request) *
-                                       (num_reqs_in + num_reqs_out))) == NULL ||
-      (cids_in = (int *)malloc(sizeof(int) * (num_reqs_in + num_reqs_out))) ==
-          NULL)
-    error("Failed to allocate MPI_Request arrays.");
-  MPI_Request *reqs_out = &reqs_in[num_reqs_in];
-  int *cids_out = &cids_in[num_reqs_in];
+  if (num_cells_in > 0) {
+    cids_in = malloc(num_cells_in * sizeof(*cids_in));
+    if (cids_in == NULL) error("Failed to allocate incoming cell IDs.");
+  }
 
-  /* Emit the sends and recvs. */
-  for (int send_rid = 0, recv_rid = 0, k = 0; k < num_proxies; k++) {
-    for (int j = 0; j < proxies[k].nr_cells_in; j++) {
-      const int cid = proxies[k].cells_in[j] - s->cells_top;
-      cids_in[recv_rid] = cid;
-      int err = MPI_Irecv(
-          &tags_in[offset_in[cid]], proxies[k].cells_in[j]->mpi.pcell_size,
-          MPI_INT, proxies[k].nodeID, cid, MPI_COMM_WORLD, &reqs_in[recv_rid]);
-      if (err != MPI_SUCCESS) mpi_error(err, "Failed to irecv tags.");
-      recv_rid += 1;
+  size_t recv_rid = 0;
+  for (int k = 0; k < num_proxies; k++) {
+    const struct proxy *p = &proxies[k];
+    SMPIEnvelope envelope = {.peer_rank = p->nodeID, .message_context = NULL};
+
+    for (int j = 0; j < p->nr_cells_in; j++) {
+      const int cid = p->cells_in[j] - s->cells_top;
+      cids_in[recv_rid++] = cid;
+      envelope.message_tag = cid;
+      const size_t bytes = p->cells_in[j]->mpi.pcell_size * sizeof(*tags_in);
+      smpi_batch_recv(&incoming, envelope, &tags_in[offset_in[cid]], bytes);
     }
-    for (int j = 0; j < proxies[k].nr_cells_out; j++) {
-      const int cid = proxies[k].cells_out[j] - s->cells_top;
-      cids_out[send_rid] = cid;
-      int err = MPI_Isend(
-          &tags_out[offset_out[cid]], proxies[k].cells_out[j]->mpi.pcell_size,
-          MPI_INT, proxies[k].nodeID, cid, MPI_COMM_WORLD, &reqs_out[send_rid]);
-      if (err != MPI_SUCCESS) mpi_error(err, "Failed to isend tags.");
-      send_rid += 1;
+
+    for (int j = 0; j < p->nr_cells_out; j++) {
+      const int cid = p->cells_out[j] - s->cells_top;
+      envelope.message_tag = cid;
+      const size_t bytes = p->cells_out[j]->mpi.pcell_size * sizeof(*tags_out);
+      smpi_batch_send(&outgoing, envelope, &tags_out[offset_out[cid]], bytes);
     }
   }
 
-  /* if (s->e->verbose) */
-  /*   message("Emitting Send/Recv for tags took %.3f %s.", */
-  /*           clocks_from_ticks(getticks() - tic2), clocks_getunit()); */
+  /* Unpack as soon as all incoming tags are available. */
+  smpi_batch_wait(&incoming);
+  if (num_cells_in > 0) {
+    extra_data.tags_in = tags_in;
+    extra_data.offset_in = offset_in;
+    threadpool_map(&s->e->threadpool, proxy_tags_exchange_unpack_mapper,
+                   cids_in, num_cells_in, sizeof(int),
+                   threadpool_auto_chunk_size, &extra_data);
+  }
 
-  /* tic2 = getticks(); */
-
-  /* Wait for all the sends to have completed. */
-  if (MPI_Waitall(num_reqs_in, reqs_in, MPI_STATUSES_IGNORE) != MPI_SUCCESS)
-    error("MPI_Waitall on sends failed.");
-
-  /* if (s->e->verbose) */
-  /*   message("WaitAll on tags took %.3f %s.", */
-  /*           clocks_from_ticks(getticks() - tic2), clocks_getunit()); */
-
-  /* tic2 = getticks(); */
-
-  /* Unpack the tags we received */
-  extra_data.tags_in = tags_in;
-  extra_data.offset_in = offset_in;
-  extra_data.space_cells = s->cells_top;
-  threadpool_map(&s->e->threadpool, proxy_tags_exchange_unpack_mapper, cids_in,
-                 num_reqs_in, sizeof(int), threadpool_auto_chunk_size,
-                 &extra_data);
-
-  /* if (s->e->verbose) */
-  /*   message("Cell unpack tags took %.3f %s.", */
-  /*           clocks_from_ticks(getticks() - tic2), clocks_getunit()); */
-
-  /* Wait for all the sends to have completed. */
-  if (MPI_Waitall(num_reqs_out, reqs_out, MPI_STATUSES_IGNORE) != MPI_SUCCESS)
-    error("MPI_Waitall on sends failed.");
+  /* The send buffer must remain valid until the last send completes. */
+  smpi_batch_wait(&outgoing);
 
   /* Clean up. */
   swift_free("tags_in", tags_in);
   swift_free("tags_out", tags_out);
   swift_free("tags_offsets_in", offset_in);
   swift_free("tags_offsets_out", offset_out);
-  free(reqs_in);
   free(cids_in);
 
 #else
@@ -245,13 +207,33 @@ void proxy_tags_exchange(struct proxy *proxies, int num_proxies,
 #endif
 }
 
+#ifdef WITH_MPI
+struct proxy_grid_mapper_data {
+  const enum grid_construction_level *info;
+  const int *offsets;
+  struct cell *cells;
+};
+
+/* Each incoming top-level cell owns a separate tree of subcells. */
+static void proxy_grid_extra_unpack_mapper(void *map_data, int num_elements,
+                                           void *extra_data) {
+  const int *cids = map_data;
+  const struct proxy_grid_mapper_data *data = extra_data;
+  for (int k = 0; k < num_elements; ++k) {
+    const int cid = cids[k];
+    cell_unpack_grid_extra(&data->info[data->offsets[cid]], &data->cells[cid],
+                           NULL);
+  }
+}
+#endif
+
 /**
  * @brief Exchange extra information about the grid construction between nodes.
  *
  * Note that this function assumes that the cell structures have already
  * been exchanged, e.g. via #proxy_cells_exchange.
  *
- * @param proxies The list of #proxy that will send/recv tags
+ * @param proxies The list of proxies exchanging grid information.
  * @param num_proxies The number of proxies.
  * @param s The space into which the tags will be unpacked.
  */
@@ -277,18 +259,20 @@ void proxy_grid_extra_exchange(struct proxy *proxies, int num_proxies,
 
   /* Run through the proxies and get the count of incoming info. */
   int count_in = 0;
+  size_t num_cells_in = 0;
   int *offset_in =
       (int *)swift_malloc("info_offsets_in", s->nr_cells * sizeof(int));
   if (offset_in == NULL) error("Error allocating memory for info offsets");
 
   for (int k = 0; k < num_proxies; k++) {
+    num_cells_in += proxies[k].nr_cells_in;
     for (int j = 0; j < proxies[k].nr_cells_in; j++) {
       offset_in[proxies[k].cells_in[j] - s->cells_top] = count_in;
       count_in += proxies[k].cells_in[j]->mpi.pcell_size;
     }
   }
 
-  /* Allocate the tags. */
+  /* Allocate the grid construction levels. */
   enum grid_construction_level *extra_info_in = NULL;
   enum grid_construction_level *extra_info_out = NULL;
   if (swift_memalign("extra_info_in", (void **)&extra_info_in,
@@ -310,171 +294,59 @@ void proxy_grid_extra_exchange(struct proxy *proxies, int num_proxies,
     message("Cell pack grid extra took %.3f %s.",
             clocks_from_ticks(getticks() - tic2), clocks_getunit());
 
-  /* Allocate the incoming and outgoing request handles. */
-  int num_reqs_out = 0;
-  int num_reqs_in = 0;
-  for (int k = 0; k < num_proxies; k++) {
-    num_reqs_in += proxies[k].nr_cells_in;
-    num_reqs_out += proxies[k].nr_cells_out;
-  }
-  MPI_Request *reqs_in = NULL;
+  /* Both directions must complete before the thread pool starts unpacking. */
+  SMPIBatch batch = SMPI_BATCH_INITIALIZER;
   int *cids_in = NULL;
-  if ((reqs_in = (MPI_Request *)malloc(sizeof(MPI_Request) *
-                                       (num_reqs_in + num_reqs_out))) == NULL ||
-      (cids_in = (int *)malloc(sizeof(int) * (num_reqs_in + num_reqs_out))) ==
-          NULL)
-    error("Failed to allocate MPI_Request arrays.");
-  MPI_Request *reqs_out = &reqs_in[num_reqs_in];
-  int *cids_out = &cids_in[num_reqs_in];
+  if (num_cells_in > 0) {
+    cids_in = malloc(num_cells_in * sizeof(*cids_in));
+    if (cids_in == NULL) error("Failed to allocate incoming grid cell IDs.");
+  }
 
-  /* Emit the sends and recvs. */
-  for (int send_rid = 0, recv_rid = 0, k = 0; k < num_proxies; k++) {
-    for (int j = 0; j < proxies[k].nr_cells_in; j++) {
-      const int cid = proxies[k].cells_in[j] - s->cells_top;
-      cids_in[recv_rid] = cid;
-      int err =
-          MPI_Irecv(&extra_info_in[offset_in[cid]],
-                    proxies[k].cells_in[j]->mpi.pcell_size, MPI_INT,
-                    proxies[k].nodeID, cid, MPI_COMM_WORLD, &reqs_in[recv_rid]);
-      if (err != MPI_SUCCESS) mpi_error(err, "Failed to irecv grid info.");
-      recv_rid += 1;
+  size_t recv_rid = 0;
+  for (int k = 0; k < num_proxies; ++k) {
+    const struct proxy *p = &proxies[k];
+    SMPIEnvelope envelope = {.peer_rank = p->nodeID, .message_context = NULL};
+
+    for (int j = 0; j < p->nr_cells_in; ++j) {
+      const int cid = p->cells_in[j] - s->cells_top;
+      cids_in[recv_rid++] = cid;
+      envelope.message_tag = cid;
+      const size_t bytes =
+          p->cells_in[j]->mpi.pcell_size * sizeof(*extra_info_in);
+      smpi_batch_recv(&batch, envelope, &extra_info_in[offset_in[cid]], bytes);
     }
-    for (int j = 0; j < proxies[k].nr_cells_out; j++) {
-      const int cid = proxies[k].cells_out[j] - s->cells_top;
-      cids_out[send_rid] = cid;
-      int err = MPI_Isend(&extra_info_out[offset_out[cid]],
-                          proxies[k].cells_out[j]->mpi.pcell_size, MPI_INT,
-                          proxies[k].nodeID, cid, MPI_COMM_WORLD,
-                          &reqs_out[send_rid]);
-      if (err != MPI_SUCCESS) mpi_error(err, "Failed to isend grid info.");
-      send_rid += 1;
+
+    for (int j = 0; j < p->nr_cells_out; ++j) {
+      const int cid = p->cells_out[j] - s->cells_top;
+      envelope.message_tag = cid;
+      const size_t bytes =
+          p->cells_out[j]->mpi.pcell_size * sizeof(*extra_info_out);
+      smpi_batch_send(&batch, envelope, &extra_info_out[offset_out[cid]],
+                      bytes);
     }
   }
+
+  smpi_batch_wait(&batch);
 
   tic2 = getticks();
-
-  /* Wait for each recv and unpack the grid info into the local cells. */
-  for (int k = 0; k < num_reqs_in; k++) {
-    int pid = MPI_UNDEFINED;
-    MPI_Status status;
-    if (MPI_Waitany(num_reqs_in, reqs_in, &pid, &status) != MPI_SUCCESS ||
-        pid == MPI_UNDEFINED)
-      error("MPI_Waitany failed.");
-    const int cid = cids_in[pid];
-    cell_unpack_grid_extra(&extra_info_in[offset_in[cid]], &s->cells_top[cid],
-                           NULL);
+  if (num_cells_in > 0) {
+    struct proxy_grid_mapper_data data = {
+        .info = extra_info_in, .offsets = offset_in, .cells = s->cells_top};
+    threadpool_map(&s->e->threadpool, proxy_grid_extra_unpack_mapper, cids_in,
+                   num_cells_in, sizeof(*cids_in), threadpool_auto_chunk_size,
+                   &data);
   }
 
   if (s->e->verbose)
     message("Cell unpack grid extra took %.3f %s.",
             clocks_from_ticks(getticks() - tic2), clocks_getunit());
 
-  /* Wait for all the sends to have completed. */
-  if (MPI_Waitall(num_reqs_out, reqs_out, MPI_STATUSES_IGNORE) != MPI_SUCCESS)
-    error("MPI_Waitall on sends failed.");
-
   /* Clean up. */
   swift_free("extra_info_in", extra_info_in);
   swift_free("extra_info_out", extra_info_out);
   swift_free("info_offsets_in", offset_in);
   swift_free("info_offsets_out", offset_out);
-  free(reqs_in);
   free(cids_in);
-
-#else
-  error("SWIFT was not compiled with MPI support.");
-#endif
-}
-
-/**
- * @brief Exchange cells with a remote node, first part.
- *
- * The first part of the transaction sends the local cell count and the packed
- * #pcell array to the destination node, and enqueues an @c MPI_Irecv for
- * the foreign cell counts.
- *
- * @param p The #proxy.
- */
-void proxy_cells_exchange_first(struct proxy *p) {
-
-#ifdef WITH_MPI
-
-  /* Get the number of pcells we will need to send. */
-  p->size_pcells_out = 0;
-  for (int k = 0; k < p->nr_cells_out; k++)
-    p->size_pcells_out += p->cells_out[k]->mpi.pcell_size;
-
-  /* Send the number of pcells. */
-  int err = MPI_Isend(&p->size_pcells_out, 1, MPI_INT, p->nodeID,
-                      p->mynodeID * proxy_tag_shift + proxy_tag_count,
-                      MPI_COMM_WORLD, &p->req_cells_count_out);
-  if (err != MPI_SUCCESS) mpi_error(err, "Failed to isend nr of pcells.");
-  // message( "isent pcell count (%i) from node %i to node %i." ,
-  // p->size_pcells_out , p->mynodeID , p->nodeID ); fflush(stdout);
-
-  /* Allocate and fill the pcell buffer. */
-  if (p->pcells_out != NULL) swift_free("pcells_out", p->pcells_out);
-  if (swift_memalign("pcells_out", (void **)&p->pcells_out,
-                     SWIFT_STRUCT_ALIGNMENT,
-                     sizeof(struct pcell) * p->size_pcells_out) != 0)
-    error("Failed to allocate pcell_out buffer.");
-
-  for (int ind = 0, k = 0; k < p->nr_cells_out; k++) {
-    memcpy(&p->pcells_out[ind], p->cells_out[k]->mpi.pcell,
-           sizeof(struct pcell) * p->cells_out[k]->mpi.pcell_size);
-    ind += p->cells_out[k]->mpi.pcell_size;
-  }
-
-  /* Send the pcell buffer. */
-  err = MPI_Isend(p->pcells_out, p->size_pcells_out, pcell_mpi_type, p->nodeID,
-                  p->mynodeID * proxy_tag_shift + proxy_tag_cells,
-                  MPI_COMM_WORLD, &p->req_cells_out);
-
-  if (err != MPI_SUCCESS) mpi_error(err, "Failed to pcell_out buffer.");
-  // message( "isent pcells (%i) from node %i to node %i." , p->size_pcells_out
-  // , p->mynodeID , p->nodeID ); fflush(stdout);
-
-  /* Receive the number of pcells. */
-  err = MPI_Irecv(&p->size_pcells_in, 1, MPI_INT, p->nodeID,
-                  p->nodeID * proxy_tag_shift + proxy_tag_count, MPI_COMM_WORLD,
-                  &p->req_cells_count_in);
-  if (err != MPI_SUCCESS) mpi_error(err, "Failed to irecv nr of pcells.");
-  // message( "irecv pcells count on node %i from node %i." , p->mynodeID ,
-  // p->nodeID ); fflush(stdout);
-
-#else
-  error("SWIFT was not compiled with MPI support.");
-#endif
-}
-
-/**
- * @brief Exchange cells with a remote node, second part.
- *
- * Once the incomming cell count has been received, allocate a buffer
- * for the foreign packed #pcell array and emit the @c MPI_Irecv for
- * it.
- *
- * @param p The #proxy.
- */
-void proxy_cells_exchange_second(struct proxy *p) {
-
-#ifdef WITH_MPI
-
-  /* Re-allocate the pcell_in buffer. */
-  if (p->pcells_in != NULL) swift_free("pcells_in", p->pcells_in);
-  if (swift_memalign("pcells_in", (void **)&p->pcells_in,
-                     SWIFT_STRUCT_ALIGNMENT,
-                     sizeof(struct pcell) * p->size_pcells_in) != 0)
-    error("Failed to allocate pcell_in buffer.");
-
-  /* Receive the particle buffers. */
-  int err = MPI_Irecv(p->pcells_in, p->size_pcells_in, pcell_mpi_type,
-                      p->nodeID, p->nodeID * proxy_tag_shift + proxy_tag_cells,
-                      MPI_COMM_WORLD, &p->req_cells_in);
-
-  if (err != MPI_SUCCESS) mpi_error(err, "Failed to irecv part data.");
-  // message( "irecv pcells (%i) on node %i from node %i." , p->size_pcells_in
-  // , p->mynodeID , p->nodeID ); fflush(stdout);
 
 #else
   error("SWIFT was not compiled with MPI support.");
@@ -514,12 +386,27 @@ void proxy_cells_pack_mapper(void *map_data, int num_elements,
   }
 }
 
-void proxy_cells_exchange_first_mapper(void *map_data, int num_elements,
-                                       void *extra_data) {
-  struct proxy *proxies = (struct proxy *)map_data;
+/* Gather each proxy's packed trees into a contiguous send buffer. */
+static void proxy_cells_gather_mapper(void *map_data, int num_elements,
+                                      void *extra_data) {
+  struct proxy *proxies = map_data;
+  (void)extra_data;
 
-  for (int k = 0; k < num_elements; k++) {
-    proxy_cells_exchange_first(&proxies[k]);
+  for (int k = 0; k < num_elements; ++k) {
+    struct proxy *p = &proxies[k];
+    if (p->nr_cells_out == 0) continue;
+
+    const size_t length = sizeof(struct pcell) * p->size_pcells_out;
+    if (swift_memalign("pcells_out", (void **)&p->pcells_out,
+                       SWIFT_STRUCT_ALIGNMENT, length) != 0)
+      error("Failed to allocate pcell_out buffer.");
+
+    for (int j = 0, offset = 0; j < p->nr_cells_out; ++j) {
+      const struct cell *c = p->cells_out[j];
+      memcpy(&p->pcells_out[offset], c->mpi.pcell,
+             sizeof(struct pcell) * c->mpi.pcell_size);
+      offset += c->mpi.pcell_size;
+    }
   }
 }
 
@@ -539,12 +426,10 @@ void proxy_cells_exchange(struct proxy *proxies, int num_proxies,
 
 #ifdef WITH_MPI
 
-  MPI_Request *reqs;
-  if ((reqs = (MPI_Request *)malloc(sizeof(MPI_Request) * 2 * num_proxies)) ==
-      NULL)
-    error("Failed to allocate request buffers.");
-  MPI_Request *reqs_in = reqs;
-  MPI_Request *reqs_out = &reqs[num_proxies];
+  /* All ranks create the context, including those without proxies. */
+  static SMPIMessageContext context = NULL;
+  if (context == NULL) context = smpi_create_message_context();
+  SMPIBatch batch = SMPI_BATCH_INITIALIZER;
 
   ticks tic2 = getticks();
 
@@ -560,7 +445,36 @@ void proxy_cells_exchange(struct proxy *proxies, int num_proxies,
 
   for (int k = 0; k < s->nr_cells; k++) {
     offset[k] = count_out;
-    if (s->cells_top[k].mpi.sendto) count_out += s->cells_top[k].mpi.pcell_size;
+    if (s->cells_top[k].mpi.sendto) {
+      const int n = s->cells_top[k].mpi.pcell_size;
+      if (n <= 0 || n > INT_MAX - count_out)
+        error("Invalid packed cell count for cell %d.", k);
+      count_out += n;
+    }
+  }
+
+  /* Exchange counts while the workers pack the trees. */
+  for (int k = 0; k < num_proxies; ++k) {
+    struct proxy *p = &proxies[k];
+    const SMPIEnvelope envelope = {.peer_rank = p->nodeID,
+                                   .message_tag = proxy_tag_count,
+                                   .message_context = context};
+    if (p->nr_cells_in > 0) {
+      smpi_batch_recv(&batch, envelope, &p->size_pcells_in,
+                      sizeof(p->size_pcells_in));
+    }
+    if (p->nr_cells_out > 0) {
+      int count = 0;
+      for (int j = 0; j < p->nr_cells_out; ++j) {
+        const int n = p->cells_out[j]->mpi.pcell_size;
+        if (n <= 0 || n > INT_MAX - count)
+          error("Invalid packed cell count for rank %d.", p->nodeID);
+        count += n;
+      }
+      p->size_pcells_out = count;
+      smpi_batch_send(&batch, envelope, &p->size_pcells_out,
+                      sizeof(p->size_pcells_out));
+    }
   }
 
   if (s->e->verbose)
@@ -569,7 +483,8 @@ void proxy_cells_exchange(struct proxy *proxies, int num_proxies,
 
   /* Allocate the pcells. */
   struct pcell *pcells = NULL;
-  if (swift_memalign("pcells", (void **)&pcells, SWIFT_CACHE_ALIGNMENT,
+  if (count_out > 0 &&
+      swift_memalign("pcells", (void **)&pcells, SWIFT_CACHE_ALIGNMENT,
                      sizeof(struct pcell) * count_out) != 0)
     error("Failed to allocate pcell buffer.");
 
@@ -585,66 +500,62 @@ void proxy_cells_exchange(struct proxy *proxies, int num_proxies,
     message("Packing cells took %.3f %s.", clocks_from_ticks(getticks() - tic2),
             clocks_getunit());
 
-  /* Launch the first part of the exchange. */
-  threadpool_map(&s->e->threadpool, proxy_cells_exchange_first_mapper, proxies,
-                 num_proxies, sizeof(struct proxy), threadpool_auto_chunk_size,
-                 /*extra_data=*/NULL);
-  for (int k = 0; k < num_proxies; k++) {
-    reqs_in[k] = proxies[k].req_cells_count_in;
-    reqs_out[k] = proxies[k].req_cells_count_out;
-  }
+  smpi_batch_wait(&batch);
 
-  /* Wait for each count to come in and start the recv. */
-  for (int k = 0; k < num_proxies; k++) {
-    int pid = MPI_UNDEFINED;
-    MPI_Status status;
-    if (MPI_Waitany(num_proxies, reqs_in, &pid, &status) != MPI_SUCCESS ||
-        pid == MPI_UNDEFINED)
-      error("MPI_Waitany failed.");
-    // message( "request from proxy %i has arrived." , pid );
-    proxy_cells_exchange_second(&proxies[pid]);
-  }
+  if (num_proxies > 0)
+    threadpool_map(&s->e->threadpool, proxy_cells_gather_mapper, proxies,
+                   num_proxies, sizeof(struct proxy),
+                   threadpool_auto_chunk_size, /*extra_data=*/NULL);
 
-  /* Wait for all the sends to have finished too. */
-  if (MPI_Waitall(num_proxies, reqs_out, MPI_STATUSES_IGNORE) != MPI_SUCCESS)
-    error("MPI_Waitall on sends failed.");
-
-  /* Set the requests for the cells. */
-  for (int k = 0; k < num_proxies; k++) {
-    reqs_in[k] = proxies[k].req_cells_in;
-    reqs_out[k] = proxies[k].req_cells_out;
+  /* Allocate incoming buffers and exchange the packed trees. */
+  for (int k = 0; k < num_proxies; ++k) {
+    struct proxy *p = &proxies[k];
+    const SMPIEnvelope envelope = {.peer_rank = p->nodeID,
+                                   .message_tag = proxy_tag_cells,
+                                   .message_context = context};
+    if (p->nr_cells_in > 0) {
+      if (p->size_pcells_in < p->nr_cells_in)
+        error("Invalid packed cell count from rank %d.", p->nodeID);
+      const size_t bytes = sizeof(struct pcell) * p->size_pcells_in;
+      if (swift_memalign("pcells_in", (void **)&p->pcells_in,
+                         SWIFT_STRUCT_ALIGNMENT, bytes) != 0)
+        error("Failed to allocate pcell_in buffer.");
+      smpi_batch_recv(&batch, envelope, p->pcells_in, bytes);
+    }
+    if (p->nr_cells_out > 0) {
+      const size_t bytes = sizeof(struct pcell) * p->size_pcells_out;
+      smpi_batch_send(&batch, envelope, p->pcells_out, bytes);
+    }
   }
+  smpi_batch_wait(&batch);
 
   tic2 = getticks();
-
-  /* Wait for each pcell array to come in from the proxies. */
-  for (int k = 0; k < num_proxies; k++) {
-    int pid = MPI_UNDEFINED;
-    MPI_Status status;
-    if (MPI_Waitany(num_proxies, reqs_in, &pid, &status) != MPI_SUCCESS ||
-        pid == MPI_UNDEFINED)
-      error("MPI_Waitany failed.");
-    // message( "cell data from proxy %i has arrived." , pid );
-    for (int count = 0, j = 0; j < proxies[pid].nr_cells_in; j++)
-      count += cell_unpack(&proxies[pid].pcells_in[count],
-                           proxies[pid].cells_in[j], s, with_gravity);
+  for (int k = 0; k < num_proxies; ++k) {
+    struct proxy *p = &proxies[k];
+    if (p->nr_cells_in == 0) continue;
+    int count = 0;
+    for (int j = 0; j < p->nr_cells_in; ++j) {
+      if (count >= p->size_pcells_in)
+        error("Missing packed cells from rank %d.", p->nodeID);
+      count +=
+          cell_unpack(&p->pcells_in[count], p->cells_in[j], s, with_gravity);
+    }
+    if (count != p->size_pcells_in)
+      error("Inconsistent packed cell count from rank %d.", p->nodeID);
   }
 
   if (s->e->verbose)
     message("Un-packing cells took %.3f %s.",
             clocks_from_ticks(getticks() - tic2), clocks_getunit());
 
-  /* Wait for all the sends to have finished too. */
-  if (MPI_Waitall(num_proxies, reqs_out, MPI_STATUSES_IGNORE) != MPI_SUCCESS)
-    error("MPI_Waitall on sends failed.");
-
   /* Clean up. */
-  free(reqs);
-  swift_free("pcells", pcells);
+  if (pcells != NULL) swift_free("pcells", pcells);
   swift_free("proxy_cell_offset", offset);
   for (int k = 0; k < num_proxies; k++) {
-    swift_free("pcells_in", proxies[k].pcells_in);
-    swift_free("pcells_out", proxies[k].pcells_out);
+    if (proxies[k].pcells_in != NULL)
+      swift_free("pcells_in", proxies[k].pcells_in);
+    if (proxies[k].pcells_out != NULL)
+      swift_free("pcells_out", proxies[k].pcells_out);
     proxies[k].pcells_in = NULL;
     proxies[k].pcells_out = NULL;
   }
@@ -749,21 +660,72 @@ void proxy_addcell_out(struct proxy *p, struct cell *c, int type) {
   p->nr_cells_out += 1;
 }
 
-/**
- * @brief Exchange particles with a remote node.
- *
- * @param p The #proxy.
- */
-void proxy_parts_exchange_first(struct proxy *p) {
-
 #ifdef WITH_MPI
 
-  /* Send the number of particles. */
+/* Gas particles have two buffers but share a single count. */
+static int proxy_parts_messages(const int *counts) {
+  int messages = 2 * (counts[0] > 0);
+  for (int i = 1; i < PROXY_EXCHANGE_NUMBER_PARTICLE_TYPES; ++i)
+    messages += counts[i] > 0;
+  return messages;
+}
+
+/* Publish a proxy only when the engine can read the whole set of buffers. */
+static void proxy_parts_received(void *data, size_t length, void *cb_data) {
+  (void)length;
+  struct proxy *p = cb_data;
+
+  struct proxy_parts_exchange *exchange = p->exchange;
+  pthread_mutex_lock(&exchange->lock);
+  if (--p->pending_receives == 0) {
+    struct proxy **head =
+        data == p->buff_in ? &exchange->counts : &exchange->particles;
+    p->next_ready = *head;
+    *head = p;
+    pthread_cond_signal(&exchange->ready);
+  }
+  pthread_mutex_unlock(&exchange->lock);
+}
+
+static struct proxy *proxy_parts_wait(struct proxy_parts_exchange *exchange,
+                                      struct proxy **head) {
+  pthread_mutex_lock(&exchange->lock);
+  while (*head == NULL) pthread_cond_wait(&exchange->ready, &exchange->lock);
+  struct proxy *p = *head;
+  *head = p->next_ready;
+  p->next_ready = NULL;
+  pthread_mutex_unlock(&exchange->lock);
+  return p;
+}
+
+static void proxy_parts_send(struct proxy *p, int tag, void *buffer,
+                             size_t bytes) {
+  const SMPIEnvelope envelope = {
+      .peer_rank = p->nodeID,
+      .message_tag = p->mynodeID * proxy_tag_shift + tag,
+      .message_context = NULL};
+  smpi_batch_send(&p->exchange->sends, envelope, buffer, bytes);
+}
+
+static void proxy_parts_recv(struct proxy *p, int tag, void *buffer,
+                             size_t bytes) {
+  const SMPIEnvelope envelope = {
+      .peer_rank = p->nodeID,
+      .message_tag = p->nodeID * proxy_tag_shift + tag,
+      .message_context = NULL};
+  smpi_recv(envelope, buffer, bytes, proxy_parts_received, p);
+}
+
+static void proxy_parts_launch(struct proxy *p) {
+  /* Pack the outgoing counts. */
   p->buff_out[0] = p->nr_parts_out;
   p->buff_out[1] = p->nr_gparts_out;
   p->buff_out[2] = p->nr_sparts_out;
   p->buff_out[3] = p->nr_bparts_out;
   p->buff_out[4] = p->nr_sinks_out;
+
+  p->pending_receives = 1;
+  proxy_parts_recv(p, proxy_tag_count, p->buff_in, sizeof(p->buff_in));
 
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
   message("Number of particles out [%i , %i, %i, %i, %i]", p->nr_parts_out,
@@ -771,10 +733,7 @@ void proxy_parts_exchange_first(struct proxy *p) {
           p->nr_sinks_out);
 #endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
 
-  if (MPI_Isend(p->buff_out, PROXY_EXCHANGE_NUMBER_PARTICLE_TYPES, MPI_INT,
-                p->nodeID, p->mynodeID * proxy_tag_shift + proxy_tag_count,
-                MPI_COMM_WORLD, &p->req_parts_count_out) != MPI_SUCCESS)
-    error("Failed to isend nr of parts.");
+  proxy_parts_send(p, proxy_tag_count, p->buff_out, sizeof(p->buff_out));
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
   message("isent particle counts [%i, %i, %i, %i, %i] from node %i to node %i.",
           p->buff_out[0], p->buff_out[1], p->buff_out[2], p->buff_out[3],
@@ -784,13 +743,10 @@ void proxy_parts_exchange_first(struct proxy *p) {
 
   /* Send the particle buffers. */
   if (p->nr_parts_out > 0) {
-    if (MPI_Isend(p->parts_out, p->nr_parts_out, part_mpi_type, p->nodeID,
-                  p->mynodeID * proxy_tag_shift + proxy_tag_parts,
-                  MPI_COMM_WORLD, &p->req_parts_out) != MPI_SUCCESS ||
-        MPI_Isend(p->xparts_out, p->nr_parts_out, xpart_mpi_type, p->nodeID,
-                  p->mynodeID * proxy_tag_shift + proxy_tag_xparts,
-                  MPI_COMM_WORLD, &p->req_xparts_out) != MPI_SUCCESS)
-      error("Failed to isend part data.");
+    proxy_parts_send(p, proxy_tag_parts, p->parts_out,
+                     sizeof(*p->parts_out) * p->nr_parts_out);
+    proxy_parts_send(p, proxy_tag_xparts, p->xparts_out,
+                     sizeof(*p->xparts_out) * p->nr_parts_out);
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
     message("isent particle data (%i) to node %i.", p->nr_parts_out, p->nodeID);
     fflush(stdout);
@@ -801,14 +757,12 @@ void proxy_parts_exchange_first(struct proxy *p) {
 #endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
   if (p->nr_gparts_out > 0) {
-    if (MPI_Isend(p->gparts_out, p->nr_gparts_out, gpart_mpi_type, p->nodeID,
-                  p->mynodeID * proxy_tag_shift + proxy_tag_gparts,
-                  MPI_COMM_WORLD, &p->req_gparts_out) != MPI_SUCCESS)
-      error("Failed to isend gpart data.");
+    proxy_parts_send(p, proxy_tag_gparts, p->gparts_out,
+                     sizeof(*p->gparts_out) * p->nr_gparts_out);
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
     message("isent gpart data (%i) to node %i.", p->nr_gparts_out, p->nodeID);
     fflush(stdout);
-    for (int k = 0; k < p->nr_parts_out; k++)
+    for (int k = 0; k < p->nr_gparts_out; k++)
       message("sending gpart %lli, x=[%.3e %.3e %.3e], to node %i.",
               p->gparts_out[k].id_or_neg_offset, p->gparts_out[k].x[0],
               p->gparts_out[k].x[1], p->gparts_out[k].x[2], p->nodeID);
@@ -816,10 +770,8 @@ void proxy_parts_exchange_first(struct proxy *p) {
   }
 
   if (p->nr_sparts_out > 0) {
-    if (MPI_Isend(p->sparts_out, p->nr_sparts_out, spart_mpi_type, p->nodeID,
-                  p->mynodeID * proxy_tag_shift + proxy_tag_sparts,
-                  MPI_COMM_WORLD, &p->req_sparts_out) != MPI_SUCCESS)
-      error("Failed to isend spart data.");
+    proxy_parts_send(p, proxy_tag_sparts, p->sparts_out,
+                     sizeof(*p->sparts_out) * p->nr_sparts_out);
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
     message("isent spart data (%i) to node %i.", p->nr_sparts_out, p->nodeID);
     fflush(stdout);
@@ -830,10 +782,8 @@ void proxy_parts_exchange_first(struct proxy *p) {
 #endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
   if (p->nr_bparts_out > 0) {
-    if (MPI_Isend(p->bparts_out, p->nr_bparts_out, bpart_mpi_type, p->nodeID,
-                  p->mynodeID * proxy_tag_shift + proxy_tag_bparts,
-                  MPI_COMM_WORLD, &p->req_bparts_out) != MPI_SUCCESS)
-      error("Failed to isend bpart data.");
+    proxy_parts_send(p, proxy_tag_bparts, p->bparts_out,
+                     sizeof(*p->bparts_out) * p->nr_bparts_out);
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
     message("isent bpart data (%i) to node %i.", p->nr_bparts_out, p->nodeID);
     fflush(stdout);
@@ -844,10 +794,8 @@ void proxy_parts_exchange_first(struct proxy *p) {
 #endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
   if (p->nr_sinks_out > 0) {
-    if (MPI_Isend(p->sinks_out, p->nr_sinks_out, sink_mpi_type, p->nodeID,
-                  p->mynodeID * proxy_tag_shift + proxy_tag_sinks,
-                  MPI_COMM_WORLD, &p->req_sinks_out) != MPI_SUCCESS)
-      error("Failed to isend sink data.");
+    proxy_parts_send(p, proxy_tag_sinks, p->sinks_out,
+                     sizeof(*p->sinks_out) * p->nr_sinks_out);
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
     message("isent sink data (%i) to node %i.", p->nr_sinks_out, p->nodeID);
     fflush(stdout);
@@ -857,30 +805,10 @@ void proxy_parts_exchange_first(struct proxy *p) {
               p->sinks_out[k].x[2], p->sinks_out[k].h, p->nodeID);
 #endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
-
-  /* Receive the number of particles. */
-  if (MPI_Irecv(p->buff_in, PROXY_EXCHANGE_NUMBER_PARTICLE_TYPES, MPI_INT,
-                p->nodeID, p->nodeID * proxy_tag_shift + proxy_tag_count,
-                MPI_COMM_WORLD, &p->req_parts_count_in) != MPI_SUCCESS)
-    error("Failed to irecv nr of parts.");
-#ifdef SWIFT_DEBUG_CHECKS_VERBOSE
-  message(
-      "irecv particle counts [%i, %i, %i, %i, %i] from node %i, I am node %i.",
-      p->buff_in[0], p->buff_in[1], p->buff_in[2], p->buff_in[3], p->buff_in[4],
-      p->nodeID, p->mynodeID);
-  fflush(stdout);
-#endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
-
-#else
-  error("SWIFT was not compiled with MPI support.");
-#endif
 }
 
-void proxy_parts_exchange_second(struct proxy *p) {
-
-#ifdef WITH_MPI
-
-  /* Unpack the incomming parts counts. */
+static void proxy_parts_post_receives(struct proxy *p) {
+  /* Unpack the incoming particle counts. */
   p->nr_parts_in = p->buff_in[0];
   p->nr_gparts_in = p->buff_in[1];
   p->nr_sparts_in = p->buff_in[2];
@@ -937,88 +865,118 @@ void proxy_parts_exchange_second(struct proxy *p) {
       error("Failed to re-allocate sinks_in buffers.");
   }
 
-  /* Receive the particle buffers. */
+  p->pending_receives = proxy_parts_messages(p->buff_in);
+  if (p->pending_receives == 0) {
+    p->exchange = NULL;
+    return;
+  }
+  ++p->exchange->remaining;
   if (p->nr_parts_in > 0) {
-    if (MPI_Irecv(p->parts_in, p->nr_parts_in, part_mpi_type, p->nodeID,
-                  p->nodeID * proxy_tag_shift + proxy_tag_parts, MPI_COMM_WORLD,
-                  &p->req_parts_in) != MPI_SUCCESS ||
-        MPI_Irecv(p->xparts_in, p->nr_parts_in, xpart_mpi_type, p->nodeID,
-                  p->nodeID * proxy_tag_shift + proxy_tag_xparts,
-                  MPI_COMM_WORLD, &p->req_xparts_in) != MPI_SUCCESS)
-      error("Failed to irecv part data.");
+    proxy_parts_recv(p, proxy_tag_parts, p->parts_in,
+                     sizeof(*p->parts_in) * p->nr_parts_in);
+    proxy_parts_recv(p, proxy_tag_xparts, p->xparts_in,
+                     sizeof(*p->xparts_in) * p->nr_parts_in);
+  }
+  if (p->nr_gparts_in > 0) {
+    proxy_parts_recv(p, proxy_tag_gparts, p->gparts_in,
+                     sizeof(*p->gparts_in) * p->nr_gparts_in);
+  }
+  if (p->nr_sparts_in > 0) {
+    proxy_parts_recv(p, proxy_tag_sparts, p->sparts_in,
+                     sizeof(*p->sparts_in) * p->nr_sparts_in);
+  }
+  if (p->nr_bparts_in > 0) {
+    proxy_parts_recv(p, proxy_tag_bparts, p->bparts_in,
+                     sizeof(*p->bparts_in) * p->nr_bparts_in);
+  }
+  if (p->nr_sinks_in > 0) {
+    proxy_parts_recv(p, proxy_tag_sinks, p->sinks_in,
+                     sizeof(*p->sinks_in) * p->nr_sinks_in);
+  }
+}
+
+/* Launch all sends and post each proxy's receives as its counts arrive. */
+void proxy_parts_exchange_start(struct proxy_parts_exchange *exchange,
+                                struct proxy *proxies, int num_proxies) {
+  if (pthread_mutex_init(&exchange->lock, NULL) != 0 ||
+      pthread_cond_init(&exchange->ready, NULL) != 0)
+    error("Failed to initialize the particle exchange.");
+  exchange->counts = exchange->particles = NULL;
+  exchange->remaining = 0;
+  for (int k = 0; k < num_proxies; ++k) {
+    proxies[k].exchange = exchange;
+    proxy_parts_launch(&proxies[k]);
+  }
+  for (int k = 0; k < num_proxies; ++k) {
+    struct proxy *p = proxy_parts_wait(exchange, &exchange->counts);
+    proxy_parts_post_receives(p);
+  }
+}
+
+/* Return the next nonempty proxy, or NULL after the last one. */
+struct proxy *proxy_parts_exchange_next(struct proxy_parts_exchange *exchange) {
+  if (exchange->remaining == 0) return NULL;
+  --exchange->remaining;
+  struct proxy *p = proxy_parts_wait(exchange, &exchange->particles);
+  p->exchange = NULL;
 #ifdef SWIFT_DEBUG_CHECKS_VERBOSE
-    message("irecv particle data (%i) from node %i.", p->nr_parts_in,
+  if (p->nr_parts_in > 0) {
+    message("received particle data (%i) from node %i.", p->nr_parts_in,
             p->nodeID);
     fflush(stdout);
     for (int k = 0; k < p->nr_parts_in; k++)
       message("receiving parts %lli, x=[%.3e %.3e %.3e], h=%.3e, from node %i.",
               p->parts_in[k].id, p->parts_in[k].x[0], p->parts_in[k].x[1],
               p->parts_in[k].x[2], p->parts_in[k].h, p->nodeID);
-#endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
   if (p->nr_gparts_in > 0) {
-    if (MPI_Irecv(p->gparts_in, p->nr_gparts_in, gpart_mpi_type, p->nodeID,
-                  p->nodeID * proxy_tag_shift + proxy_tag_gparts,
-                  MPI_COMM_WORLD, &p->req_gparts_in) != MPI_SUCCESS)
-      error("Failed to irecv gpart data.");
-#ifdef SWIFT_DEBUG_CHECKS_VERBOSE
-    message("irecv gpart data (%i) from node %i.", p->nr_gparts_in, p->nodeID);
+    message("received gpart data (%i) from node %i.", p->nr_gparts_in,
+            p->nodeID);
     fflush(stdout);
     for (int k = 0; k < p->nr_gparts_in; k++)
       message("receiving gparts %lli, x=[%.3e %.3e %.3e], from node %i.",
               p->gparts_in[k].id_or_neg_offset, p->gparts_in[k].x[0],
               p->gparts_in[k].x[1], p->gparts_in[k].x[2], p->nodeID);
-#endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
   if (p->nr_sparts_in > 0) {
-    if (MPI_Irecv(p->sparts_in, p->nr_sparts_in, spart_mpi_type, p->nodeID,
-                  p->nodeID * proxy_tag_shift + proxy_tag_sparts,
-                  MPI_COMM_WORLD, &p->req_sparts_in) != MPI_SUCCESS)
-      error("Failed to irecv spart data.");
-#ifdef SWIFT_DEBUG_CHECKS_VERBOSE
-    message("irecv spart data (%i) from node %i.", p->nr_sparts_in, p->nodeID);
+    message("received spart data (%i) from node %i.", p->nr_sparts_in,
+            p->nodeID);
     fflush(stdout);
     for (int k = 0; k < p->nr_sparts_in; k++)
       message(
           "receiving sparts %lli, x=[%.3e %.3e %.3e], h=%.3e, from node %i.",
           p->sparts_in[k].id, p->sparts_in[k].x[0], p->sparts_in[k].x[1],
           p->sparts_in[k].x[2], p->sparts_in[k].h, p->nodeID);
-#endif
   }
   if (p->nr_bparts_in > 0) {
-    if (MPI_Irecv(p->bparts_in, p->nr_bparts_in, bpart_mpi_type, p->nodeID,
-                  p->nodeID * proxy_tag_shift + proxy_tag_bparts,
-                  MPI_COMM_WORLD, &p->req_bparts_in) != MPI_SUCCESS)
-      error("Failed to irecv bpart data.");
-#ifdef SWIFT_DEBUG_CHECKS_VERBOSE
-    message("irecv bpart data (%i) from node %i.", p->nr_bparts_in, p->nodeID);
+    message("received bpart data (%i) from node %i.", p->nr_bparts_in,
+            p->nodeID);
     fflush(stdout);
     for (int k = 0; k < p->nr_bparts_in; k++)
       message(
           "receiving bparts %lli, x=[%.3e %.3e %.3e], h=%.3e, from node %i.",
           p->bparts_in[k].id, p->bparts_in[k].x[0], p->bparts_in[k].x[1],
           p->bparts_in[k].x[2], p->bparts_in[k].h, p->nodeID);
-#endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
   if (p->nr_sinks_in > 0) {
-    if (MPI_Irecv(p->sinks_in, p->nr_sinks_in, sink_mpi_type, p->nodeID,
-                  p->nodeID * proxy_tag_shift + proxy_tag_sinks, MPI_COMM_WORLD,
-                  &p->req_sinks_in) != MPI_SUCCESS)
-      error("Failed to irecv sink data.");
-#ifdef SWIFT_DEBUG_CHECKS_VERBOSE
-    message("irecv sink data (%i) from node %i.", p->nr_sinks_in, p->nodeID);
+    message("received sink data (%i) from node %i.", p->nr_sinks_in, p->nodeID);
     fflush(stdout);
     for (int k = 0; k < p->nr_sinks_in; k++)
       message("receiving sinks %lli, x=[%.3e %.3e %.3e], h=%.3e, from node %i.",
               p->sinks_in[k].id, p->sinks_in[k].x[0], p->sinks_in[k].x[1],
               p->sinks_in[k].x[2], p->sinks_in[k].h, p->nodeID);
-#endif /* SWIFT_DEBUG_CHECKS_VERBOSE */
   }
-
-#else
-  error("SWIFT was not compiled with MPI support.");
 #endif
+  return p;
 }
+
+/* Drain sends after the engine has consumed all incoming particles. */
+void proxy_parts_exchange_finish(struct proxy_parts_exchange *exchange) {
+  smpi_batch_wait(&exchange->sends);
+  pthread_cond_destroy(&exchange->ready);
+  pthread_mutex_destroy(&exchange->lock);
+}
+#endif /* WITH_MPI */
 
 /**
  * @brief Load parts onto a proxy for exchange.
@@ -1414,28 +1372,4 @@ void proxy_clean(struct proxy *p) {
   swift_free("sparts_in", p->sparts_in);
   swift_free("bparts_in", p->bparts_in);
   swift_free("sinks_in", p->sinks_in);
-}
-
-/**
- * @brief Registers the MPI types for the proxy cells.
- */
-void proxy_create_mpi_type(void) {
-
-#ifdef WITH_MPI
-  if (MPI_Type_contiguous(sizeof(struct pcell) / sizeof(unsigned char),
-                          MPI_BYTE, &pcell_mpi_type) != MPI_SUCCESS ||
-      MPI_Type_commit(&pcell_mpi_type) != MPI_SUCCESS) {
-    error("Failed to create MPI type for parts.");
-  }
-#else
-  error("SWIFT was not compiled with MPI support.");
-#endif
-}
-
-void proxy_free_mpi_type(void) {
-#ifdef WITH_MPI
-  MPI_Type_free(&pcell_mpi_type);
-#else
-  error("SWIFT was not compiled with MPI support.");
-#endif
 }

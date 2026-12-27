@@ -20,6 +20,11 @@
 /* Config parameters. */
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 #ifdef HAVE_FFTW
 #include <fftw3.h>
 #if defined(WITH_MPI) && defined(HAVE_MPI_FFTW)
@@ -700,7 +705,7 @@ void compute_potential_distributed(struct pm_mesh *mesh, const struct space *s,
   ptrdiff_t local_n0, local_0_start;
   ptrdiff_t nalloc =
       fftw_mpi_local_size_3d((ptrdiff_t)N, (ptrdiff_t)N, (ptrdiff_t)(N / 2 + 1),
-                             MPI_COMM_WORLD, &local_n0, &local_0_start);
+                             smpi_get_comm_world(), &local_n0, &local_0_start);
   if (verbose)
     message("Local density field slice has thickness %d.", (int)local_n0);
   if (verbose)
@@ -747,7 +752,7 @@ void compute_potential_distributed(struct pm_mesh *mesh, const struct space *s,
    * starting at local_0_start in the first dimension.
    */
   fftw_plan mpi_plan = fftw_mpi_plan_dft_r2c_3d(
-      N, N, N, rho_slice, frho_slice, MPI_COMM_WORLD,
+      N, N, N, rho_slice, frho_slice, smpi_get_comm_world(),
       FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_OUT | FFTW_DESTROY_INPUT);
   fftw_execute(mpi_plan);
   fftw_destroy_plan(mpi_plan);
@@ -780,7 +785,7 @@ void compute_potential_distributed(struct pm_mesh *mesh, const struct space *s,
 
   /* Carry out the reverse MPI Fourier transform */
   fftw_plan mpi_inverse_plan = fftw_mpi_plan_dft_c2r_3d(
-      N, N, N, frho_slice, rho_slice, MPI_COMM_WORLD,
+      N, N, N, frho_slice, rho_slice, smpi_get_comm_world(),
       FFTW_ESTIMATE | FFTW_MPI_TRANSPOSED_IN | FFTW_DESTROY_INPUT);
   fftw_execute(mpi_inverse_plan);
   fftw_destroy_plan(mpi_inverse_plan);
@@ -928,12 +933,11 @@ void compute_potential_global(struct pm_mesh *mesh, const struct space *s,
 
 #ifdef WITH_MPI
 
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   tic = getticks();
 
   /* Merge everybody's share of the density mesh */
-  MPI_Allreduce(MPI_IN_PLACE, rho, N * N * N, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_allreduce(rho, rho, (size_t)N * N * N, SMPI_DOUBLE, SMPI_SUM);
 
   if (verbose)
     message("Mesh MPI-reduction took %.3f %s.",

@@ -26,7 +26,7 @@
 /* Some standard headers. */
 #include <hdf5.h>
 #include <math.h>
-#include <mpi.h>
+#include "smpi.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -370,8 +370,7 @@ void read_array_parallel(hid_t grp, struct io_props props, size_t N,
     }
 
     /* Do we need to run again ? */
-    MPI_Allreduce(MPI_IN_PLACE, &redo, 1, MPI_SIGNED_CHAR, MPI_MAX,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(&redo, &redo, 1, SMPI_SIGNED_CHAR, SMPI_MAX);
 
     if (redo && mpi_rank == 0)
       message("Need to redo one iteration for array '%s'", props.name);
@@ -568,7 +567,7 @@ void write_array_parallel_chunk(const struct engine *e, hid_t h_data,
     error("Unable to allocate temporary i/o buffer");
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   ticks tic = getticks();
 #endif
 
@@ -576,7 +575,7 @@ void write_array_parallel_chunk(const struct engine *e, hid_t h_data,
   io_copy_temp_buffer(temp, e, props, N, internal_units, snapshot_units);
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   if (engine_rank == 0)
     message("Copying for '%s' took %.3f %s.", props.name,
             clocks_from_ticks(getticks() - tic), clocks_getunit());
@@ -629,7 +628,7 @@ void write_array_parallel_chunk(const struct engine *e, hid_t h_data,
   H5Pset_dxpl_mpio(h_plist_id, H5FD_MPIO_COLLECTIVE);
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   tic = getticks();
 #endif
 
@@ -639,12 +638,12 @@ void write_array_parallel_chunk(const struct engine *e, hid_t h_data,
   if (h_err < 0) error("Error while writing data array '%s'.", props.name);
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   ticks toc = getticks();
   float ms = clocks_from_ticks(toc - tic);
   int megaBytes = N * props.dimension * typeSize / (1024 * 1024);
   int total = 0;
-  MPI_Reduce(&megaBytes, &total, 1, MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD);
+  smpi_reduce(&megaBytes, &total, 1, SMPI_INT, SMPI_SUM, 0);
   if (engine_rank == 0)
     message("H5Dwrite for '%s' (%d MB) took %.3f %s (speed = %f MB/s).",
             props.name, total, ms, clocks_getunit(), total / (ms / 1000.));
@@ -723,8 +722,7 @@ void write_array_parallel(const struct engine *e, hid_t grp,
     }
 
     /* Do we need to run again ? */
-    MPI_Allreduce(MPI_IN_PLACE, &redo, 1, MPI_SIGNED_CHAR, MPI_MAX,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(&redo, &redo, 1, SMPI_SIGNED_CHAR, SMPI_MAX);
 
     if (redo && e->verbose && mpi_rank == 0)
       message("Need to redo one iteration for array '%s'", props.name);
@@ -734,7 +732,7 @@ void write_array_parallel(const struct engine *e, hid_t grp,
   H5Dclose(h_data);
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   if (engine_rank == 0)
     message("'%s' took %.3f %s.", props.name,
             clocks_from_ticks(getticks() - tic), clocks_getunit());
@@ -1642,18 +1640,21 @@ void write_output_parallel(struct engine *e,
   }
 
   /* Compute offset in the file and total number of particles */
-  long long N[swift_type_count] = {
+  size_t N[swift_type_count] = {
       Ngas_written,   Ndm_written,         Ndm_background, Nsinks_written,
       Nstars_written, Nblackholes_written, Ndm_neutrino};
   long long N_total[swift_type_count] = {0};
-  long long offset[swift_type_count] = {0};
-  MPI_Exscan(N, offset, swift_type_count, MPI_LONG_LONG_INT, MPI_SUM, comm);
-  for (int ptype = 0; ptype < swift_type_count; ++ptype)
-    N_total[ptype] = offset[ptype] + N[ptype];
+  size_t rank_offsets[swift_type_count];
+  smpi_exscan_sum(N, rank_offsets, swift_type_count);
+  long long offset[swift_type_count];
+  for (int ptype = 0; ptype < swift_type_count; ++ptype) {
+    offset[ptype] = (long long)rank_offsets[ptype];
+    N_total[ptype] = offset[ptype] + (long long)N[ptype];
+  }
 
   /* The last rank now has the correct N_total. Let's
    * broadcast from there */
-  MPI_Bcast(N_total, swift_type_count, MPI_LONG_LONG_INT, mpi_size - 1, comm);
+  smpi_bcast(N_total, sizeof(N_total), mpi_size - 1);
 
   /* Now everybody konws its offset and the total number of
    * particles of each type */
@@ -1673,7 +1674,7 @@ void write_output_parallel(struct engine *e,
                  current_selection_name, internal_units, snapshot_units, fof,
                  subsample_any, subsample_fraction);
 
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 
 #ifdef IO_SPEED_MEASUREMENT
   if (engine_rank == 0)
@@ -1721,8 +1722,10 @@ void write_output_parallel(struct engine *e,
 
   /* Set some MPI-IO parameters */
   // MPI_Info_set(info, "IBM_largeblock_io", "true");
-  MPI_Info_set(info, "romio_cb_write", "enable");
-  MPI_Info_set(info, "romio_ds_write", "disable");
+  smpi_check_result(MPI_Info_set(info, "romio_cb_write", "enable"),
+                 "MPI_Info_set(romio_cb_write)");
+  smpi_check_result(MPI_Info_set(info, "romio_ds_write", "disable"),
+                 "MPI_Info_set(romio_ds_write)");
 
   /* Activate parallel i/o */
   hid_t h_err = H5Pset_fapl_mpio(plist_id, comm, info);
@@ -1754,7 +1757,7 @@ void write_output_parallel(struct engine *e,
 #endif
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   if (engine_rank == 0)
     message("Setting parallel HDF5 access properties took %.3f %s.",
             clocks_from_ticks(getticks() - tic), clocks_getunit());
@@ -1767,7 +1770,7 @@ void write_output_parallel(struct engine *e,
   if (h_file < 0) error("Error while opening file '%s'.", fileName);
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   if (engine_rank == 0)
     message("Opening HDF5 file  took %.3f %s.",
             clocks_from_ticks(getticks() - tic), clocks_getunit());
@@ -2099,7 +2102,7 @@ void write_output_parallel(struct engine *e,
     if (sinks_written) swift_free("sinks_written", sinks_written);
 
 #ifdef IO_SPEED_MEASUREMENT
-    MPI_Barrier(MPI_COMM_WORLD);
+    smpi_barrier();
     tic = getticks();
 #endif
 
@@ -2107,7 +2110,7 @@ void write_output_parallel(struct engine *e,
     H5Gclose(h_grp);
 
 #ifdef IO_SPEED_MEASUREMENT
-    MPI_Barrier(MPI_COMM_WORLD);
+    smpi_barrier();
     if (engine_rank == 0)
       message("Closing particle group took %.3f %s.",
               clocks_from_ticks(getticks() - tic), clocks_getunit());
@@ -2117,7 +2120,7 @@ void write_output_parallel(struct engine *e,
   }
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   tic = getticks();
 #endif
 
@@ -2127,7 +2130,7 @@ void write_output_parallel(struct engine *e,
   H5Pclose(plist_id);
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   if (engine_rank == 0)
     message("Closing property descriptor took %.3f %s.",
             clocks_from_ticks(getticks() - tic), clocks_getunit());
@@ -2139,7 +2142,7 @@ void write_output_parallel(struct engine *e,
   H5Fclose(h_file);
 
 #ifdef IO_SPEED_MEASUREMENT
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
   if (engine_rank == 0)
     message("Closing file took %.3f %s.", clocks_from_ticks(getticks() - tic),
             clocks_getunit());

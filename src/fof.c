@@ -29,7 +29,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -78,11 +78,6 @@ enum fof_halo_seeding_props {
 };
 
 #ifdef WITH_MPI
-
-/* MPI types used for communications */
-MPI_Datatype fof_mpi_type;
-MPI_Datatype group_length_mpi_type;
-MPI_Datatype fof_final_index_type;
 
 /*! Offset between the first particle on this MPI rank and the first particle in
  * the global order */
@@ -230,33 +225,6 @@ void fof_init(struct fof_props *props, struct swift_params *params,
 }
 
 /**
- * @brief Registers MPI types used by FOF.
- */
-void fof_create_mpi_types(void) {
-
-#ifdef WITH_MPI
-  if (MPI_Type_contiguous(sizeof(struct fof_mpi) / sizeof(unsigned char),
-                          MPI_BYTE, &fof_mpi_type) != MPI_SUCCESS ||
-      MPI_Type_commit(&fof_mpi_type) != MPI_SUCCESS) {
-    error("Failed to create MPI type for fof.");
-  }
-  if (MPI_Type_contiguous(sizeof(struct group_length) / sizeof(unsigned char),
-                          MPI_BYTE, &group_length_mpi_type) != MPI_SUCCESS ||
-      MPI_Type_commit(&group_length_mpi_type) != MPI_SUCCESS) {
-    error("Failed to create MPI type for group_length.");
-  }
-  /* Define type for sending fof_final_index struct */
-  if (MPI_Type_contiguous(sizeof(struct fof_final_index), MPI_BYTE,
-                          &fof_final_index_type) != MPI_SUCCESS ||
-      MPI_Type_commit(&fof_final_index_type) != MPI_SUCCESS) {
-    error("Failed to create MPI type for fof_final_index.");
-  }
-#else
-  error("Calling an MPI function in non-MPI code.");
-#endif
-}
-
-/**
  * @brief Mapper function to set the initial group indices.
  *
  * @param map_data The array of group indices.
@@ -373,10 +341,9 @@ void fof_allocate(const struct space *s, struct fof_props *props) {
 
 #ifdef WITH_MPI
   /* Gather the information from all ranks */
-  MPI_Allreduce(MPI_IN_PLACE, &high_res_DM_mass, 1, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, &num_high_res_DM, 1, MPI_LONG_LONG, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_allreduce(&high_res_DM_mass, &high_res_DM_mass, 1, SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(&num_high_res_DM, &num_high_res_DM, 1, SMPI_LONG_LONG,
+                 SMPI_SUM);
 #endif
 
   high_res_DM_mass /= (double)num_high_res_DM;
@@ -941,7 +908,7 @@ __attribute__((always_inline)) INLINE static void fof_compute_send_recv_offsets(
 
   /* Determine number of entries to receive */
   *recvcount = (int *)malloc(nr_nodes * sizeof(int));
-  MPI_Alltoall(sendcount, 1, MPI_INT, *recvcount, 1, MPI_INT, MPI_COMM_WORLD);
+  smpi_alltoall(sendcount, *recvcount, sizeof(*sendcount));
 
   /* Compute send/recv offsets */
   *sendoffset = (int *)malloc(nr_nodes * sizeof(int));
@@ -2609,24 +2576,23 @@ void fof_calc_group_mass(struct fof_props *props, const struct space *s,
 
 #ifdef WITH_MPI
   /* Now all-reduce the local fragments so that everyone has a full catalog */
-  MPI_Allreduce(MPI_IN_PLACE, final_group_size, props->num_groups,
-                MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, group_mass, props->num_groups, MPI_DOUBLE,
-                MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, min_positions, 3 * props->num_groups, MPI_DOUBLE,
-                MPI_MIN, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_positions, 3 * props->num_groups, MPI_DOUBLE,
-                MPI_MAX, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, has_black_hole, props->num_groups, MPI_CHAR,
-                MPI_MAX, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_part_density, props->num_groups, MPI_FLOAT,
-                MPI_MAX, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, gas_mass, props->num_groups, MPI_FLOAT, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, stellar_mass, props->num_groups, MPI_FLOAT,
-                MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, star_formation_rate, props->num_groups, MPI_FLOAT,
-                MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(final_group_size, final_group_size, props->num_groups,
+                 SMPI_LONG_LONG, SMPI_SUM);
+  smpi_allreduce(group_mass, group_mass, props->num_groups, SMPI_DOUBLE,
+                 SMPI_SUM);
+  smpi_allreduce(min_positions, min_positions, (size_t)3 * props->num_groups,
+                 SMPI_DOUBLE, SMPI_MIN);
+  smpi_allreduce(max_positions, max_positions, (size_t)3 * props->num_groups,
+                 SMPI_DOUBLE, SMPI_MAX);
+  smpi_allreduce(has_black_hole, has_black_hole, props->num_groups, SMPI_CHAR,
+                 SMPI_MAX);
+  smpi_allreduce(max_part_density, max_part_density, props->num_groups,
+                 SMPI_FLOAT, SMPI_MAX);
+  smpi_allreduce(gas_mass, gas_mass, props->num_groups, SMPI_FLOAT, SMPI_SUM);
+  smpi_allreduce(stellar_mass, stellar_mass, props->num_groups, SMPI_FLOAT,
+                 SMPI_SUM);
+  smpi_allreduce(star_formation_rate, star_formation_rate, props->num_groups,
+                 SMPI_FLOAT, SMPI_SUM);
 #endif
 
   *number_of_local_seeds = 0;
@@ -2693,10 +2659,10 @@ void fof_calc_group_mass(struct fof_props *props, const struct space *s,
 
 #ifdef WITH_MPI
   /* Now all-reduce the CoMs so that everyone has a full catalog */
-  MPI_Allreduce(MPI_IN_PLACE, centre_of_mass, 3 * props->num_groups, MPI_DOUBLE,
-                MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, id_gas_particle_to_convert, props->num_groups,
-                MPI_LONG_LONG, MPI_MIN, MPI_COMM_WORLD);
+  smpi_allreduce(centre_of_mass, centre_of_mass, (size_t)3 * props->num_groups,
+                 SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(id_gas_particle_to_convert, id_gas_particle_to_convert,
+                 props->num_groups, SMPI_LONG_LONG, SMPI_MIN);
 #endif
 
   /* Finalise the operations on the group catalog */
@@ -2766,10 +2732,9 @@ void fof_calc_group_mass(struct fof_props *props, const struct space *s,
   }
 
 #ifdef WITH_MPI
-  MPI_Allreduce(MPI_IN_PLACE, radii, props->num_groups, MPI_FLOAT, MPI_MAX,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(number_of_local_seeds, number_of_global_seeds, 1, MPI_INT,
-                MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(radii, radii, props->num_groups, SMPI_FLOAT, SMPI_MAX);
+  smpi_allreduce(number_of_local_seeds, number_of_global_seeds, 1, SMPI_INT,
+                 SMPI_SUM);
 #else
   *number_of_global_seeds = *number_of_local_seeds;
 #endif
@@ -3229,7 +3194,7 @@ void fof_search_foreign_cells(struct fof_props *props, const struct space *s) {
   ticks local_fof_tic = getticks();
 
   /* Wait for all the communication tasks to be ready */
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 
   if (verbose)
     message("Local FOF imbalance: %.3f %s.",
@@ -3269,7 +3234,7 @@ void fof_search_foreign_cells(struct fof_props *props, const struct space *s) {
 
   const ticks comms_tic = getticks();
 
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 
   if (verbose)
     message("Imbalance took: %.3f %s.",
@@ -3347,8 +3312,8 @@ void fof_link_foreign_fragments(struct fof_props *props,
 
   /* Sum the total number of links across MPI domains over each MPI rank. */
   int global_group_link_count = 0;
-  MPI_Allreduce(&group_link_count, &global_group_link_count, 1, MPI_INT,
-                MPI_SUM, MPI_COMM_WORLD);
+  smpi_allreduce(&group_link_count, &global_group_link_count, 1, SMPI_INT,
+                 SMPI_SUM);
 
   if (global_group_link_count < 0)
     error("Overflow of the size of the global list of foreign links");
@@ -3374,8 +3339,8 @@ void fof_link_foreign_fragments(struct fof_props *props,
         "global group link list");
 
   /* Gather the total number of links on each rank. */
-  MPI_Allgather(&group_link_count, 1, MPI_INT, group_link_counts, 1, MPI_INT,
-                MPI_COMM_WORLD);
+  smpi_allgather(&group_link_count, group_link_counts,
+                 sizeof(group_link_count));
 
   /* Set the displacements into the global link list using the link counts from
    * each rank */
@@ -3386,9 +3351,8 @@ void fof_link_foreign_fragments(struct fof_props *props,
   }
 
   /* Gather the global link list on all ranks. */
-  MPI_Allgatherv(props->group_links, group_link_count, fof_mpi_type,
-                 global_group_links, group_link_counts, displ, fof_mpi_type,
-                 MPI_COMM_WORLD);
+  smpi_allgatherv(props->group_links, global_group_links, group_link_counts,
+                  displ, sizeof(*global_group_links));
 
   /* Clean up memory. */
   free(group_link_counts);
@@ -3595,17 +3559,11 @@ void fof_compute_local_sizes(struct fof_props *props, struct space *s) {
   const ticks comms_tic = getticks();
 
   /* Determine number of gparts on lower numbered MPI ranks */
-  const long long nr_gparts_local = s->nr_gparts;
-  long long nr_gparts_cumulative;
-  MPI_Scan(&nr_gparts_local, &nr_gparts_cumulative, 1, MPI_LONG_LONG, MPI_SUM,
-           MPI_COMM_WORLD);
+  smpi_exscan_sum(&nr_gparts, &node_offset, 1);
 
   if (verbose)
-    message("MPI_Scan Imbalance took: %.3f %s.",
+    message("Particle offset calculation took %.3f %s.",
             clocks_from_ticks(getticks() - comms_tic), clocks_getunit());
-
-  /* Reset global variable containing the rank particle count offset */
-  node_offset = nr_gparts_cumulative - nr_gparts_local;
 #endif
 
   /* Compute the group sizes of the local fragments
@@ -3721,12 +3679,11 @@ void fof_assign_group_ids(struct fof_props *props, struct space *s) {
   /* Find global properties. */
   long long num_groups = 0, num_parts_in_groups = 0, max_group_size = 0;
 #ifdef WITH_MPI
-  MPI_Allreduce(&num_groups_local, &num_groups, 1, MPI_LONG_LONG_INT, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Reduce(&num_parts_in_groups_local, &num_parts_in_groups, 1,
-             MPI_LONG_LONG_INT, MPI_SUM, 0, MPI_COMM_WORLD);
-  MPI_Reduce(&max_group_size_local, &max_group_size, 1, MPI_LONG_LONG_INT,
-             MPI_MAX, 0, MPI_COMM_WORLD);
+  smpi_allreduce(&num_groups_local, &num_groups, 1, SMPI_LONG_LONG, SMPI_SUM);
+  smpi_reduce(&num_parts_in_groups_local, &num_parts_in_groups, 1,
+              SMPI_LONG_LONG, SMPI_SUM, 0);
+  smpi_reduce(&max_group_size_local, &max_group_size, 1, SMPI_LONG_LONG,
+              SMPI_MAX, 0);
 #else
   num_groups = num_groups_local;
   num_parts_in_groups = num_parts_in_groups_local;
@@ -3738,10 +3695,7 @@ void fof_assign_group_ids(struct fof_props *props, struct space *s) {
 
   /* Find number of groups on lower numbered MPI ranks */
 #ifdef WITH_MPI
-  long long nglocal = num_groups_local;
-  long long ngsum;
-  MPI_Scan(&nglocal, &ngsum, 1, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
-  props->num_groups_prev = (size_t)(ngsum - nglocal);
+  smpi_exscan_sum(&num_groups_local, &props->num_groups_prev, 1);
 #endif /* WITH_MPI */
 
   if (verbose)
@@ -3820,8 +3774,7 @@ void fof_assign_group_ids(struct fof_props *props, struct space *s) {
   /* Determine range of global indexes (i.e. particles) on each node */
   props->num_on_node =
       (size_t *)swift_malloc("fof_num_on_node", nr_nodes * sizeof(size_t));
-  MPI_Allgather(&nr_gparts, sizeof(size_t), MPI_BYTE, props->num_on_node,
-                sizeof(size_t), MPI_BYTE, MPI_COMM_WORLD);
+  smpi_allgather(&nr_gparts, props->num_on_node, sizeof(nr_gparts));
   props->first_on_node =
       (size_t *)swift_malloc("fof_first_on_node", nr_nodes * sizeof(size_t));
   props->first_on_node[0] = 0;
@@ -3852,9 +3805,8 @@ void fof_assign_group_ids(struct fof_props *props, struct space *s) {
           "fof_index_recv", nrecv * sizeof(struct fof_final_index));
 
   /* Exchange group indexes */
-  MPI_Alltoallv(fof_index_send, sendcount, sendoffset, fof_final_index_type,
-                fof_index_recv, recvcount, recvoffset, fof_final_index_type,
-                MPI_COMM_WORLD);
+  smpi_alltoallv(fof_index_send, sendcount, sendoffset, fof_index_recv,
+                  recvcount, recvoffset, sizeof(*fof_index_send));
 
   /* For each received global root, look up the group ID we assigned and store
    * it in the struct */
@@ -3868,9 +3820,8 @@ void fof_assign_group_ids(struct fof_props *props, struct space *s) {
   }
 
   /* Send the result back */
-  MPI_Alltoallv(fof_index_recv, recvcount, recvoffset, fof_final_index_type,
-                fof_index_send, sendcount, sendoffset, fof_final_index_type,
-                MPI_COMM_WORLD);
+  smpi_alltoallv(fof_index_recv, recvcount, recvoffset, fof_index_send,
+                  sendcount, sendoffset, sizeof(*fof_index_recv));
 
   /* Update local gparts.group_id */
   for (size_t i = 0; i < nsend; i += 1) {

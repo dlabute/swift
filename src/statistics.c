@@ -24,11 +24,6 @@
 #include <math.h>
 #include <string.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* This object's header. */
 #include "statistics.h"
 
@@ -934,52 +929,12 @@ void stats_write_to_file(FILE *file, const struct statistics *stats,
   fflush(file);
 }
 
-/* Extra stuff in MPI-land */
 #ifdef WITH_MPI
+/* Accumulate each statistics record into its corresponding result. */
+void stats_reduce(const void *input, void *inout, size_t count) {
+  const struct statistics *in = input;
+  struct statistics *out = inout;
 
-/**
- * @brief MPI datatype corresponding to the #statistics structure.
- */
-MPI_Datatype statistics_mpi_type;
-
-/**
- * @brief MPI operator used for the reduction of #statistics structure.
- */
-MPI_Op statistics_mpi_reduce_op;
-
-/**
- * @brief MPI reduce operator for #statistics structures.
- */
-void stats_add_mpi(void *in, void *inout, int *len, MPI_Datatype *datatype) {
-
-  for (int i = 0; i < *len; ++i)
-    stats_add(&((struct statistics *)inout)[0],
-              &((const struct statistics *)in)[i]);
-}
-
-/**
- * @brief Registers MPI #statistics type and reduction function.
- */
-void stats_create_mpi_type(void) {
-
-  /* This is not the recommended way of doing this.
-     One should define the structure field by field
-     But as long as we don't do serialization via MPI-IO
-     we don't really care.
-     Also we would have to modify this function everytime something
-     is added to the statistics structure. */
-  if (MPI_Type_contiguous(sizeof(struct statistics) / sizeof(unsigned char),
-                          MPI_BYTE, &statistics_mpi_type) != MPI_SUCCESS ||
-      MPI_Type_commit(&statistics_mpi_type) != MPI_SUCCESS) {
-    error("Failed to create MPI type for statistics.");
-  }
-
-  /* Create the reduction operation */
-  MPI_Op_create(stats_add_mpi, 1, &statistics_mpi_reduce_op);
-}
-
-void stats_free_mpi_type(void) {
-  MPI_Type_free(&statistics_mpi_type);
-  MPI_Op_free(&statistics_mpi_reduce_op);
+  for (size_t i = 0; i < count; ++i) stats_add(&out[i], &in[i]);
 }
 #endif

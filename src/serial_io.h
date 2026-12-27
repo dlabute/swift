@@ -24,11 +24,6 @@
 
 #if defined(HAVE_HDF5) && defined(WITH_MPI) && !defined(HAVE_PARALLEL_HDF5)
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* Includes. */
 #include "ic_info.h"
 #include "part.h"
@@ -47,15 +42,14 @@ void read_ic_serial(char *fileName, const struct unit_system *internal_units,
                     const int with_stars, const int with_black_holes,
                     const int with_cosmology, const int cleanup_h,
                     const int cleanup_sqrt_a, const double h, const double a,
-                    const int mpi_rank, int mpi_size, MPI_Comm comm,
-                    MPI_Info info, const int n_threads, const int dry_run,
-                    const int remap_ids, struct ic_info *ics_metadata);
+                    const int mpi_rank, int mpi_size, const int n_threads,
+                    const int dry_run, const int remap_ids,
+                    struct ic_info *ics_metadata);
 
 void write_output_serial(struct engine *e,
                          const struct unit_system *internal_units,
                          const struct unit_system *snapshot_units,
-                         const int fof, const int mpi_rank, const int mpi_size,
-                         MPI_Comm comm, MPI_Info info);
+                         const int fof, const int mpi_rank, const int mpi_size);
 
 #endif /* HAVE_HDF5 && WITH_MPI && !HAVE_PARALLEL_HDF5 */
 

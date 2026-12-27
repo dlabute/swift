@@ -22,6 +22,10 @@
 /* Config parameters. */
 #include <config.h>
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* This object's header. */
 #include "engine.h"
 
@@ -281,9 +285,7 @@ void engine_collect_end_of_step(struct engine *e, int apply) {
     in_i[1] = 0;
     out_i[0] = data.ti_hydro_end_min;
     out_i[1] = data.ti_gravity_end_min;
-    if (MPI_Allreduce(out_i, in_i, 2, MPI_LONG_LONG_INT, MPI_MIN,
-                      MPI_COMM_WORLD) != MPI_SUCCESS)
-      error("Failed to aggregate ti_end_min.");
+    smpi_allreduce(out_i, in_i, 2, SMPI_LONG_LONG, SMPI_MIN);
     if (in_i[0] != (long long)e->collect_group1.ti_hydro_end_min)
       error("Failed to get same ti_hydro_end_min, is %lld, should be %lld",
             in_i[0], e->collect_group1.ti_hydro_end_min);
@@ -296,9 +298,7 @@ void engine_collect_end_of_step(struct engine *e, int apply) {
     out_ll[1] = data.g_updated;
     out_ll[2] = data.s_updated;
     out_ll[3] = data.b_updated;
-    if (MPI_Allreduce(out_ll, in_ll, 4, MPI_LONG_LONG_INT, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS)
-      error("Failed to aggregate particle counts.");
+    smpi_allreduce(out_ll, in_ll, 4, SMPI_LONG_LONG, SMPI_SUM);
     if (in_ll[0] != (long long)e->collect_group1.updated)
       error("Failed to get same updated, is %lld, should be %lld", in_ll[0],
             e->collect_group1.updated);
@@ -316,9 +316,7 @@ void engine_collect_end_of_step(struct engine *e, int apply) {
     out_ll[1] = data.g_inhibited;
     out_ll[2] = data.s_inhibited;
     out_ll[3] = data.b_inhibited;
-    if (MPI_Allreduce(out_ll, in_ll, 4, MPI_LONG_LONG_INT, MPI_SUM,
-                      MPI_COMM_WORLD) != MPI_SUCCESS)
-      error("Failed to aggregate particle counts.");
+    smpi_allreduce(out_ll, in_ll, 4, SMPI_LONG_LONG, SMPI_SUM);
     if (in_ll[0] != (long long)e->collect_group1.inhibited)
       error("Failed to get same inhibited, is %lld, should be %lld", in_ll[0],
             e->collect_group1.inhibited);
@@ -333,9 +331,7 @@ void engine_collect_end_of_step(struct engine *e, int apply) {
             e->collect_group1.b_inhibited);
 
     int buff = 0;
-    if (MPI_Allreduce(&e->forcerebuild, &buff, 1, MPI_INT, MPI_MAX,
-                      MPI_COMM_WORLD) != MPI_SUCCESS)
-      error("Failed to aggregate the rebuild flag across nodes.");
+    smpi_allreduce(&e->forcerebuild, &buff, 1, SMPI_INT, SMPI_MAX);
     if (!!buff != !!e->collect_group1.forcerebuild)
       error(
           "Failed to get same rebuild flag from all nodes, is %d,"
@@ -408,16 +404,11 @@ void engine_collect_end_of_sub_cycle(struct engine *e) {
 #ifdef WITH_MPI
 
   /* Aggregate collective data from the different nodes for this step. */
-  int test;
   long long rt_updates_tot = 0ll;
-  test = MPI_Reduce(&e->rt_updates, &rt_updates_tot, 1, MPI_LONG_LONG, MPI_SUM,
-                    0, MPI_COMM_WORLD);
-  if (test != MPI_SUCCESS) error("MPI reduce failed");
+  smpi_reduce(&e->rt_updates, &rt_updates_tot, 1, SMPI_LONG_LONG, SMPI_SUM, 0);
 
   double global_deadtime = 0.;
-  test = MPI_Reduce(&e->local_deadtime, &global_deadtime, 1, MPI_DOUBLE,
-                    MPI_SUM, 0, MPI_COMM_WORLD);
-  if (test != MPI_SUCCESS) error("MPI reduce failed");
+  smpi_reduce(&e->local_deadtime, &global_deadtime, 1, SMPI_DOUBLE, SMPI_SUM, 0);
 
   /* Overwrite only on rank 0. */
   if (e->nodeID == 0) {

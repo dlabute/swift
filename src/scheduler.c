@@ -30,10 +30,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* This object's header. */
@@ -1009,6 +1010,53 @@ void scheduler_start(struct scheduler *s) {
   pthread_mutex_unlock(&s->sleep_mutex);
 }
 
+#ifdef WITH_MPI
+/* The transfer is complete. Leave unpacking, cleanup and dependencies to
+ * the runner, just as for other ready tasks. */
+static void scheduler_communication_complete_cb(void *data, size_t length,
+                                                void *cb_data) {
+  (void)data;
+  (void)length;
+  struct task *t = cb_data;
+
+  struct scheduler *s = t->scheduler;
+  const int qid = t->type == task_type_send ? 0 : 1 % s->nr_queues;
+  mpiuse_log_allocation(t->type, t->subtype, t, 0, 0, 0, 0);
+
+  /* Pair publication with the runner's final queue check before sleeping. */
+  pthread_mutex_lock(&s->sleep_mutex);
+  queue_insert(&s->queues[qid], t);
+  if (s->flags & scheduler_flag_steal)
+    pthread_cond_signal(&s->sleep_cond);
+  else
+    pthread_cond_broadcast(&s->sleep_cond);
+  pthread_mutex_unlock(&s->sleep_mutex);
+}
+
+static void scheduler_submit_communication(struct scheduler *s, struct task *t,
+                                           void *buff, size_t size) {
+  const int sending = t->type == task_type_send;
+  if (t->flags < 0 || t->flags > INT_MAX)
+    error("Invalid communication task tag %lld.", t->flags);
+  const SMPIEnvelope envelope = {
+      .peer_rank = sending ? t->cj->nodeID : t->ci->nodeID,
+      .message_tag = (int)t->flags,
+      .message_context = subtask_message_contexts[t->subtype]};
+
+  /* Count the transfer before submission, even if the callback runs
+   * immediately. Only scheduler_done() removes it from the count. */
+  t->scheduler = s;
+  atomic_inc(&s->waiting);
+  mpiuse_log_allocation(t->type, t->subtype, t, 1, size, envelope.peer_rank,
+                        envelope.message_tag);
+
+  if (sending)
+    smpi_send(envelope, buff, size, scheduler_communication_complete_cb, t);
+  else
+    smpi_recv(envelope, buff, size, scheduler_communication_complete_cb, t);
+}
+#endif
+
 /**
  * @brief Put a task on one of the queues.
  *
@@ -1044,10 +1092,6 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
 
   /* Otherwise, look for a suitable queue. */
   else {
-#ifdef WITH_MPI
-    int err = MPI_SUCCESS;
-#endif
-
     /* Find the previous owner for each task type, and do
      * any pre-processing needed. */
     short int qid = -1;
@@ -1105,34 +1149,29 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
       case task_type_recv:
 #ifdef WITH_MPI
       {
-        size_t size = 0;              /* Size in bytes. */
-        size_t count = 0;             /* Number of elements to receive */
-        MPI_Datatype type = MPI_BYTE; /* Type of the elements */
-        void *buff = NULL;            /* Buffer to accept elements */
+        size_t size = 0;
+        void *buff = NULL;
 
         if (t->subtype == task_subtype_tend) {
 
-          count = size = t->ci->mpi.pcell_size * sizeof(struct pcell_step);
-          buff = t->buff = malloc(count);
+          size = t->ci->mpi.pcell_size * sizeof(struct pcell_step);
+          buff = t->buff = malloc(size);
 
         } else if (t->subtype == task_subtype_part_swallow) {
 
-          count = size =
-              t->ci->hydro.count * sizeof(struct black_holes_part_data);
-          buff = t->buff = malloc(count);
+          size = t->ci->hydro.count * sizeof(struct black_holes_part_data);
+          buff = t->buff = malloc(size);
 
         } else if (t->subtype == task_subtype_bpart_merger) {
-          count = size =
+          size =
               sizeof(struct black_holes_bpart_data) * t->ci->black_holes.count;
-          buff = t->buff = malloc(count);
+          buff = t->buff = malloc(size);
 
         } else if (t->subtype == task_subtype_xv ||
                    t->subtype == task_subtype_rt_gradient ||
                    t->subtype == task_subtype_rt_transport) {
 
-          count = t->ci->hydro.count;
-          size = count * sizeof(struct part);
-          type = part_mpi_type;
+          size = t->ci->hydro.count * sizeof(struct part);
           buff = t->ci->hydro.parts;
 
         } else if (t->subtype == task_subtype_rho ||
@@ -1147,98 +1186,75 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
 
         } else if (t->subtype == task_subtype_limiter) {
 
-          size = count = t->ci->hydro.count * sizeof(timebin_t);
-          if (posix_memalign((void **)&buff, SWIFT_CACHE_ALIGNMENT, count) != 0)
+          size = t->ci->hydro.count * sizeof(timebin_t);
+          if (posix_memalign((void **)&buff, SWIFT_CACHE_ALIGNMENT, size) != 0)
             error("Error allocating timebin recv buffer");
-          type = MPI_BYTE;
           t->buff = buff;
           task_get_unique_dependent(t)->buff = buff;
 
         } else if (t->subtype == task_subtype_gpart) {
 
-          count = t->ci->grav.count;
-          size = count * sizeof(struct gpart_foreign);
-          type = gpart_foreign_mpi_type;
+          size = t->ci->grav.count * sizeof(struct gpart_foreign);
           buff = t->ci->grav.parts_foreign;
 
         } else if (t->subtype == task_subtype_fof) {
 
-          count = t->ci->grav.count;
-          size = count * sizeof(struct gpart_fof_foreign);
-          type = gpart_fof_foreign_mpi_type;
+          size = t->ci->grav.count * sizeof(struct gpart_fof_foreign);
           buff = t->ci->grav.parts_fof_foreign;
 
         } else if (t->subtype == task_subtype_spart_density ||
                    t->subtype == task_subtype_spart_prep2) {
 
-          count = t->ci->stars.count;
-          size = count * sizeof(struct spart);
-          type = spart_mpi_type;
+          size = t->ci->stars.count * sizeof(struct spart);
           buff = t->ci->stars.parts;
 
         } else if (t->subtype == task_subtype_bpart_rho ||
                    t->subtype == task_subtype_bpart_feedback) {
 
-          count = t->ci->black_holes.count;
-          size = count * sizeof(struct bpart);
-          type = bpart_mpi_type;
+          size = t->ci->black_holes.count * sizeof(struct bpart);
           buff = t->ci->black_holes.parts;
 
         } else if (t->subtype == task_subtype_sf_counts) {
 
-          count = size = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_stars);
-          buff = t->buff = malloc(count);
+          size = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_stars);
+          buff = t->buff = malloc(size);
 
         } else if (t->subtype == task_subtype_grav_counts) {
 
-          count = size = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_grav);
-          buff = t->buff = malloc(count);
+          size = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_grav);
+          buff = t->buff = malloc(size);
 
         } else {
           error("Unknown communication sub-type");
         }
 
-        err = MPI_Irecv(buff, count, type, t->ci->nodeID, t->flags,
-                        subtaskMPI_comms[t->subtype], &t->req);
-
-        if (err != MPI_SUCCESS) {
-          mpi_error(err, "Failed to emit irecv for particle data.");
-        }
-
-        /* And log, if logging enabled. */
-        mpiuse_log_allocation(t->type, t->subtype, &t->req, 1, size,
-                              t->ci->nodeID, t->flags);
-
-        qid = 1 % s->nr_queues;
+        scheduler_submit_communication(s, t, buff, size);
       }
 #else
         error("SWIFT was not compiled with MPI support.");
 #endif
-      break;
+      return;
       case task_type_send:
 #ifdef WITH_MPI
       {
-        size_t size = 0;              /* Size in bytes. */
-        size_t count = 0;             /* Number of elements to send */
-        MPI_Datatype type = MPI_BYTE; /* Type of the elements */
-        void *buff = NULL;            /* Buffer to send */
+        size_t size = 0;
+        void *buff = NULL;
 
         if (t->subtype == task_subtype_tend) {
 
-          size = count = t->ci->mpi.pcell_size * sizeof(struct pcell_step);
+          size = t->ci->mpi.pcell_size * sizeof(struct pcell_step);
           buff = t->buff = malloc(size);
           cell_pack_end_step(t->ci, (struct pcell_step *)buff);
 
         } else if (t->subtype == task_subtype_part_swallow) {
 
-          size = count =
-              t->ci->hydro.count * sizeof(struct black_holes_part_data);
+          size = t->ci->hydro.count * sizeof(struct black_holes_part_data);
           buff = t->buff = malloc(size);
           cell_pack_part_swallow(t->ci, (struct black_holes_part_data *)buff);
 
         } else if (t->subtype == task_subtype_bpart_merger) {
 
-          size = count =
+          size =
               sizeof(struct black_holes_bpart_data) * t->ci->black_holes.count;
           buff = t->buff = malloc(size);
           cell_pack_bpart_swallow(t->ci,
@@ -1248,9 +1264,7 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
                    t->subtype == task_subtype_rt_gradient ||
                    t->subtype == task_subtype_rt_transport) {
 
-          count = t->ci->hydro.count;
-          size = count * sizeof(struct part);
-          type = part_mpi_type;
+          size = t->ci->hydro.count * sizeof(struct part);
           buff = t->ci->hydro.parts;
 
         } else if (t->subtype == task_subtype_rho ||
@@ -1266,49 +1280,40 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
 
         } else if (t->subtype == task_subtype_limiter) {
 
-          size = count = t->ci->hydro.count * sizeof(timebin_t);
-          type = MPI_BYTE;
+          size = t->ci->hydro.count * sizeof(timebin_t);
           buff = t->buff;
 
         } else if (t->subtype == task_subtype_gpart) {
 
-          count = t->ci->grav.count;
-          size = count * sizeof(struct gpart_foreign);
-          type = gpart_foreign_mpi_type;
+          size = t->ci->grav.count * sizeof(struct gpart_foreign);
           buff = t->buff;
 
         } else if (t->subtype == task_subtype_fof) {
 
-          count = t->ci->grav.count;
-          size = count * sizeof(struct gpart_fof_foreign);
-          type = gpart_fof_foreign_mpi_type;
+          size = t->ci->grav.count * sizeof(struct gpart_fof_foreign);
           buff = t->buff;
 
         } else if (t->subtype == task_subtype_spart_density ||
                    t->subtype == task_subtype_spart_prep2) {
 
-          count = t->ci->stars.count;
-          size = count * sizeof(struct spart);
-          type = spart_mpi_type;
+          size = t->ci->stars.count * sizeof(struct spart);
           buff = t->ci->stars.parts;
 
         } else if (t->subtype == task_subtype_bpart_rho ||
                    t->subtype == task_subtype_bpart_feedback) {
 
-          count = t->ci->black_holes.count;
-          size = count * sizeof(struct bpart);
-          type = bpart_mpi_type;
+          size = t->ci->black_holes.count * sizeof(struct bpart);
           buff = t->ci->black_holes.parts;
 
         } else if (t->subtype == task_subtype_sf_counts) {
 
-          size = count = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_stars);
+          size = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_stars);
           buff = t->buff = malloc(size);
           cell_pack_sf_counts(t->ci, (struct pcell_sf_stars *)t->buff);
 
         } else if (t->subtype == task_subtype_grav_counts) {
 
-          size = count = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_grav);
+          size = t->ci->mpi.pcell_size * sizeof(struct pcell_sf_grav);
           buff = t->buff = malloc(size);
           cell_pack_grav_counts(t->ci, (struct pcell_sf_grav *)t->buff);
 
@@ -1316,28 +1321,12 @@ void scheduler_enqueue(struct scheduler *s, struct task *t) {
           error("Unknown communication sub-type");
         }
 
-        if (size > s->mpi_message_limit) {
-          err = MPI_Isend(buff, count, type, t->cj->nodeID, t->flags,
-                          subtaskMPI_comms[t->subtype], &t->req);
-        } else {
-          err = MPI_Issend(buff, count, type, t->cj->nodeID, t->flags,
-                           subtaskMPI_comms[t->subtype], &t->req);
-        }
-
-        if (err != MPI_SUCCESS) {
-          mpi_error(err, "Failed to emit isend for particle data.");
-        }
-
-        /* And log, if logging enabled. */
-        mpiuse_log_allocation(t->type, t->subtype, &t->req, 1, size,
-                              t->cj->nodeID, t->flags);
-
-        qid = 0;
+        scheduler_submit_communication(s, t, buff, size);
       }
 #else
         error("SWIFT was not compiled with MPI support.");
 #endif
-      break;
+      return;
       default:
         qid = -1;
     }
@@ -1570,17 +1559,27 @@ struct task *scheduler_gettask(struct scheduler *s, int qid,
       }
     }
 
-/* If we failed, take a short nap. */
-#ifdef WITH_MPI
-    if (res == NULL && qid > 1)
-#else
-    if (res == NULL)
-#endif
-    {
+    /* All queues can sleep while SMPI progresses outstanding transfers. */
+    if (res == NULL) {
       pthread_mutex_lock(&s->sleep_mutex);
       res = queue_gettask(&s->queues[qid], prev, 1);
+#ifdef WITH_MPI
+      /* A callback may have signalled before we acquired the mutex. Check
+       * both communication queues even if this runner owns neither one. */
+      if (s->flags & scheduler_flag_steal) {
+        for (int k = 0; res == NULL && k < 2 && k < nr_queues; ++k)
+          if (k != qid) res = queue_gettask(&s->queues[k], prev, 1);
+      }
+#endif
       if (res == NULL && s->waiting > 0) {
-        pthread_cond_wait(&s->sleep_cond, &s->sleep_mutex);
+#if defined(WITH_MPI) && defined(SWIFT_DEBUG_CHECKS)
+        /* Keep the deadlock detector running if all runners are asleep. */
+        if (s->deadlock_waiting_time_ms > 0.f) {
+          const struct timespec deadline = {.tv_sec = time(NULL) + 1};
+          pthread_cond_timedwait(&s->sleep_cond, &s->sleep_mutex, &deadline);
+        } else
+#endif
+          pthread_cond_wait(&s->sleep_cond, &s->sleep_mutex);
       }
       pthread_mutex_unlock(&s->sleep_mutex);
     }

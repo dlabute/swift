@@ -20,107 +20,75 @@
 /* Config parameters. */
 #include <config.h>
 
-/* Standard headers */
-#include <limits.h>
-#include <stdlib.h>
+/* Standard headers. */
+#include <stddef.h>
+#include <stdint.h>
 
-/* Local headers */
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
+/* Local headers. */
 #include "error.h"
+#include "exchange_structs.h"
 
 /**
- * @brief Given an array of structs of size element_size, send
- * nr_send[i] elements to each node i. Allocates the receive
- * buffer recvbuf to the appropriate size and returns its size
- * in nr_recv_tot.
+ * @brief Exchange arrays of structs with all ranks, including this rank.
  *
- * @param nr_send Number of elements to send to each node
- * @param nr_recv Number of elements to receive from each node
- * @param sendbuf The elements to send
- * @param recvbuf The output buffer
+ * The caller provides both buffers, with elements grouped in rank order.
+ * All transfers complete before this function returns.
  *
+ * @param nr_send Number of elements to send to each rank.
+ * @param sendbuf Source buffer.
+ * @param nr_recv Number of elements to receive from each rank.
+ * @param recvbuf Destination buffer.
+ * @param element_size Size of one element in bytes.
  */
 void exchange_structs(size_t *nr_send, void *sendbuf, size_t *nr_recv,
                       void *recvbuf, size_t element_size) {
 
 #ifdef WITH_MPI
+  const int nodeID = smpi_get_rank();
+  const int nr_nodes = smpi_get_size();
+  if (element_size == 0) return;
 
-  /* Determine rank, number of ranks */
-  int nr_nodes, nodeID;
-  MPI_Comm_size(MPI_COMM_WORLD, &nr_nodes);
-  MPI_Comm_rank(MPI_COMM_WORLD, &nodeID);
-
-  /* Compute send offsets */
-  size_t *send_offset = (size_t *)malloc(nr_nodes * sizeof(size_t));
-  send_offset[0] = 0;
-  for (int i = 1; i < nr_nodes; i += 1) {
-    send_offset[i] = send_offset[i - 1] + nr_send[i - 1];
+  /* Validate both buffer sizes in elements before submitting transfers. */
+  size_t send_left = SIZE_MAX / element_size;
+  size_t recv_left = SIZE_MAX / element_size;
+  for (int i = 0; i < nr_nodes; ++i) {
+    if (nr_send[i] > send_left || nr_recv[i] > recv_left)
+      error("Struct exchange buffer size overflow on rank %d.", nodeID);
+    send_left -= nr_send[i];
+    recv_left -= nr_recv[i];
   }
 
-  /* Compute receive offsets */
-  size_t *recv_offset = (size_t *)malloc(nr_nodes * sizeof(size_t));
-  recv_offset[0] = 0;
-  for (int i = 1; i < nr_nodes; i += 1) {
-    recv_offset[i] = recv_offset[i - 1] + nr_recv[i - 1];
+  SMPIBatch batch = SMPI_BATCH_INITIALIZER;
+  SMPIEnvelope envelope = {.message_tag = 0, .message_context = NULL};
+
+  /* Post all sends, including any transfer to this rank. */
+  size_t send_offset = 0;
+  for (int i = 0; i < nr_nodes; ++i) {
+    if (nr_send[i] == 0) continue;
+
+    envelope.peer_rank = i;
+    const size_t bytes = nr_send[i] * element_size;
+    smpi_batch_send(&batch, envelope, (char *)sendbuf + send_offset, bytes);
+    send_offset += bytes;
   }
 
-  /* Allocate request objects (one send and receive per node) */
-  MPI_Request *request =
-      (MPI_Request *)malloc(2 * sizeof(MPI_Request) * nr_nodes);
+  /* Post all receives before waiting for any transfer. */
+  size_t recv_offset = 0;
+  for (int i = 0; i < nr_nodes; ++i) {
+    if (nr_recv[i] == 0) continue;
 
-  /* Make type to communicate the struct */
-  MPI_Datatype value_mpi_type;
-  if (MPI_Type_contiguous(element_size, MPI_BYTE, &value_mpi_type) !=
-          MPI_SUCCESS ||
-      MPI_Type_commit(&value_mpi_type) != MPI_SUCCESS) {
-    error("Failed to create MPI type for struct to exchange.");
+    envelope.peer_rank = i;
+    const size_t bytes = nr_recv[i] * element_size;
+    smpi_batch_recv(&batch, envelope, (char *)recvbuf + recv_offset, bytes);
+    recv_offset += bytes;
   }
 
-  /*
-   * Post the send operations. This is an alltoallv really but
-   * we want to avoid the limits imposed by int counts and offsets
-   * in MPI_Alltoallv.
-   */
-  for (int i = 0; i < nr_nodes; i += 1) {
-    if (nr_send[i] > 0) {
-
-      /* TODO: handle very large messages */
-      if (nr_send[i] > INT_MAX)
-        error("exchange_structs() fails if nr_send > INT_MAX!");
-
-      char *buf = (char *)sendbuf;
-      MPI_Isend(&(buf[send_offset[i] * element_size]), (int)nr_send[i],
-                value_mpi_type, i, 0, MPI_COMM_WORLD, &(request[i]));
-    } else {
-      request[i] = MPI_REQUEST_NULL;
-    }
-  }
-
-  /* Post the receives */
-  for (int i = 0; i < nr_nodes; i += 1) {
-    if (nr_recv[i] > 0) {
-
-      /* TODO: handle very large messages */
-      if (nr_recv[i] > INT_MAX)
-        error("exchange_structs() fails if nr_recv > INT_MAX!");
-
-      char *buf = (char *)recvbuf;
-      MPI_Irecv(&(buf[recv_offset[i] * element_size]), (int)nr_recv[i],
-                value_mpi_type, i, 0, MPI_COMM_WORLD, &(request[i + nr_nodes]));
-    } else {
-      request[i + nr_nodes] = MPI_REQUEST_NULL;
-    }
-  }
-
-  /* Wait for everything to complete */
-  MPI_Waitall(2 * nr_nodes, request, MPI_STATUSES_IGNORE);
-
-  /* Done with the MPI type */
-  MPI_Type_free(&value_mpi_type);
-
-  /* Tidy up */
-  free(recv_offset);
-  free(send_offset);
-  free(request);
+  smpi_batch_wait(&batch);
 #else
   error("should only be called in MPI mode");
 #endif

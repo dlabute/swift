@@ -25,6 +25,11 @@
 
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Includes. */
 #include "align.h"
 #include "cycle.h"
@@ -230,10 +235,10 @@ extern const char *subtaskID_names[];
 extern const char *task_category_names[];
 
 /**
- *  @brief The MPI communicators for the different subtypes.
+ *  @brief The SMPI message contexts for the different subtypes.
  */
 #ifdef WITH_MPI
-extern MPI_Comm subtaskMPI_comms[task_subtype_count];
+extern SMPIMessageContext subtask_message_contexts[task_subtype_count];
 #endif
 
 /**
@@ -255,8 +260,8 @@ struct task {
   /*! Buffer for this task's communications */
   void *buff;
 
-  /*! MPI request corresponding to this task */
-  MPI_Request req;
+  /*! Scheduler to enqueue this task on when its transfer completes. */
+  struct scheduler *scheduler;
 
 #endif
 

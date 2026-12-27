@@ -23,11 +23,6 @@
 /* Config parameters. */
 #include <config.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* Some standard headers. */
 #include <pthread.h>
 
@@ -108,10 +103,6 @@ struct scheduler {
 
   /* The node we are working on. */
   int nodeID;
-
-  /* Maximum size of task messages, in bytes, to sent using non-buffered
-   * MPI. */
-  size_t mpi_message_limit;
 
   /* Total ticks spent running the tasks */
   ticks total_ticks;
