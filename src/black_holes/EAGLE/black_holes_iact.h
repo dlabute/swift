@@ -49,6 +49,7 @@
  * @param bh_props The properties of the BH scheme
  * @param ti_current Current integer time value (for random numbers).
  * @param time Current physical time in the simulation.
+ * @param ray_directions Precomputed unit directions of the AGN rays.
  */
 __attribute__((always_inline)) INLINE static void
 runner_iact_nonsym_bh_gas_density(
@@ -58,7 +59,8 @@ runner_iact_nonsym_bh_gas_density(
     const struct gravity_props *grav_props,
     const struct black_holes_props *bh_props,
     const struct entropy_floor_properties *floor_props,
-    const integertime_t ti_current, const double time) {
+    const integertime_t ti_current, const double time,
+    const double ray_directions[][3]) {
 
   float wi, wi_dx;
 
@@ -181,24 +183,12 @@ runner_iact_nonsym_bh_gas_density(
       /* Loop over rays */
       for (int i = 0; i < eagle_blackhole_number_of_rays; i++) {
 
-        /* We generate two random numbers that we use
-        to randomly select the direction of the ith ray */
-
-        /* Random number in [0, 1[ */
-        const double rand_theta = random_unit_interval_part_ID_and_index(
-            bi->id, i, ti_current,
-            random_number_isotropic_AGN_feedback_ray_theta);
-
-        /* Random number in [0, 1[ */
-        const double rand_phi = random_unit_interval_part_ID_and_index(
-            bi->id, i, ti_current,
-            random_number_isotropic_AGN_feedback_ray_phi);
-
+        /* Reuse the precomputed ray direction. */
         /* Compute arc length */
         ray_minimise_arclength(dx, r, bi->rays + i,
                                /*ray_type=*/ray_feedback_thermal, gas_id,
-                               rand_theta, rand_phi, mj, /*ray_ext=*/NULL,
-                               /*v=*/NULL);
+                               ray_directions[i], mj,
+                               /*ray_ext=*/NULL, /*v=*/NULL);
       }
       break;
     }

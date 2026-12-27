@@ -39,6 +39,7 @@
  * @param cosmo The cosmological model.
  * @param fb_props Properties of the feedback scheme.
  * @param ti_current Current integer time value
+ * @param ray_directions Precomputed unit directions of the SNII rays.
  */
 __attribute__((always_inline)) INLINE static void
 runner_iact_nonsym_feedback_density(const float r2, const float dx[3],
@@ -47,7 +48,8 @@ runner_iact_nonsym_feedback_density(const float r2, const float dx[3],
                                     const struct xpart *xpj,
                                     const struct cosmology *cosmo,
                                     const struct feedback_props *fb_props,
-                                    const integertime_t ti_current) {
+                                    const integertime_t ti_current,
+                                    const double ray_directions[][3]) {
 
   /* Get the gas mass. */
   const float mj = hydro_get_mass(pj);
@@ -89,25 +91,13 @@ runner_iact_nonsym_feedback_density(const float r2, const float dx[3],
    * relevant data for later use in the feedback_apply loop */
   for (int i = 0; i < eagle_SNII_feedback_num_of_rays; i++) {
 
-    /* We generate two random numbers that we use
-     * to randomly select the direction of the ith ray
-     * and the associated mirror ray in SNII feedback */
-
-    /* Two random numbers in [0, 1[ */
-    const double rand_theta_SNII = random_unit_interval_part_ID_and_index(
-        si->id, i, ti_current, random_number_isotropic_SNII_feedback_ray_theta);
-    const double rand_phi_SNII = random_unit_interval_part_ID_and_index(
-        si->id, i, ti_current, random_number_isotropic_SNII_feedback_ray_phi);
-
     /* Compute arclength for the true particle (SNII kinetic feedback) */
     ray_minimise_arclength(dx, r, si->feedback_data.SNII_rays_true + i,
-                           ray_feedback_kinetic_true, pj->id, rand_theta_SNII,
-                           rand_phi_SNII, mj,
+                           ray_feedback_kinetic_true, pj->id, ray_directions[i], mj,
                            si->feedback_data.SNII_rays_ext_true + i, pj->v);
     /* Compute arclength for the mirror particle (SNII kinetic feedback) */
     ray_minimise_arclength(dx, r, si->feedback_data.SNII_rays_mirr + i,
-                           ray_feedback_kinetic_mirr, pj->id, rand_theta_SNII,
-                           rand_phi_SNII, mj,
+                           ray_feedback_kinetic_mirr, pj->id, ray_directions[i], mj,
                            si->feedback_data.SNII_rays_ext_mirr + i, pj->v);
   }
 }

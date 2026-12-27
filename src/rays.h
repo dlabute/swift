@@ -116,6 +116,36 @@ __attribute__((always_inline)) INLINE static float ray_arclength(
 }
 
 /**
+ * @brief Returns the cosine of the angle between two unit vectors.
+ *
+ * @param a First unit vector
+ * @param b Second unit vector
+ */
+__attribute__((always_inline)) INLINE static double cos_angle_between(
+    const double a[3], const double b[3]) {
+
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+/**
+ * @brief Calculate a ray's unit direction from its two random numbers.
+ *
+ * @param rand_theta Random number for the polar angle.
+ * @param rand_phi Random number for the azimuthal angle.
+ * @param direction (return) Unit direction of the ray.
+ */
+__attribute__((always_inline)) INLINE static void ray_compute_direction(
+    const double rand_theta, const double rand_phi, double direction[3]) {
+  const double cos_theta_ray = 2. * rand_theta - 1.;
+  const double sin_theta_ray = sqrt(1. - cos_theta_ray * cos_theta_ray);
+  const double phi_ray = 2.0 * M_PI * rand_phi - M_PI;
+
+  direction[0] = sin_theta_ray * cos(phi_ray);
+  direction[1] = sin_theta_ray * sin(phi_ray);
+  direction[2] = cos_theta_ray;
+}
+
+/**
  * @brief For a given ray, minimise the arc length between the stellar/BH
  * particle and the gas neighbours in the isotropic feedback and store relevant
  * properties of the gas particle that has the minimum arc length with the ray
@@ -125,8 +155,7 @@ __attribute__((always_inline)) INLINE static float ray_arclength(
  * @param ray Ray data
  * @param ray_type Ray type ("thermal", "kinetic true", or "kinetic mirror")
  * @param gas_part_id ID of the gas particle
- * @param rand_theta_gen Random number to generate \theta_ray
- * @param rand_phi_gen Random number to generate \phi_ray
+ * @param direction Precomputed unit direction of the ray.
  * @param m Gas particle mass
  * @param ray_ext Extra ray data
  * @param v Gas particle velocity
@@ -134,32 +163,26 @@ __attribute__((always_inline)) INLINE static float ray_arclength(
 __attribute__((always_inline)) INLINE static void ray_minimise_arclength(
     const float dx[3], const float r, struct ray_data *ray,
     const ray_feedback_type ray_type, const long long gas_part_id,
-    const double rand_theta_gen, const double rand_phi_gen, const float m,
+    const double direction[3], const float m,
     struct ray_data_extra *ray_ext, const float *v) {
 
-  /* Angular coordinates of the particle with respect to the star/BH */
-  const double theta_j = acos(-dx[2] / r);
-  const double phi_j = atan2(-dx[1], -dx[0]);
+  /* Unit vector from the star (or black hole) to the gas particle */
+  const double unit_vector_star_to_gas[3] = {-dx[0] / r, -dx[1] / r,
+                                             -dx[2] / r};
 
-  /* Transform the random number from [0,1[ to [-1, 1[ */
-  const double cos_theta_ray = 2. * rand_theta_gen - 1.;
+  double ray_direction[3] = {direction[0], direction[1], direction[2]};
 
-  /* Get the \theta angle */
-  double theta_ray = acos(cos_theta_ray);
-
-  /* Transform the random number from [0,1[ to [-pi, pi[ */
-  double phi_ray = 2.0 * M_PI * rand_phi_gen - M_PI;
-
-  /* Flip the angles if it is the mirror ray */
+  /* Flip the direction if it is the mirror ray */
   if (ray_type == ray_feedback_kinetic_mirr) {
-    theta_ray = M_PI - theta_ray;
-    phi_ray = phi_ray - copysign(M_PI, phi_ray);
+    ray_direction[0] = -ray_direction[0];
+    ray_direction[1] = -ray_direction[1];
+    ray_direction[2] = -ray_direction[2];
   }
 
-  /* Calculate the arc length on a unit sphere between the gas particle
-   * and this ray. Note that shift by -\pi/2 is required for the \theta's */
-  const float new_length = ray_arclength(
-      theta_ray - M_PI_2, phi_ray, theta_j - M_PI_2, phi_j, /*r_sphere=*/1.f);
+  /* Calculate the dot product (cosine of the angle) between the unit vectors
+   * to the gas particle and along this ray.
+   * The minus sign is so that a smaller value means a smaller angle */
+  const float new_length = -cos_angle_between(unit_vector_star_to_gas, ray_direction);
 
   /* If the new arc length is smaller than the older value, store
    * the new one alongside the particle id and its other relevant
