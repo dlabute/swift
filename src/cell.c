@@ -1852,19 +1852,11 @@ static int cell_check_grav_mesh_pairs_recursive(struct cell *ci,
           /* Can we use the mesh for this pair? */
           if (cell_can_use_mesh(e, cpj, cpk)) {
 
-            /* Atomically drift the multipole in cj if needs be. */
-            lock_lock(&cpj->grav.mlock);
-            if (cpj->grav.ti_old_multipole < e->ti_current)
-              cell_drift_multipole(cpj, e);
-            if (lock_unlock(&cpj->grav.mlock) != 0)
-              error("Impossible to unlock m-pole");
+            /* Atomically drift the multipole in cpj if needs be. */
+            cell_drift_multipole_if_needed(cpj, e);
 
-            /* Atomically drift the multipole in cj if needs be. */
-            lock_lock(&cpk->grav.mlock);
-            if (cpk->grav.ti_old_multipole < e->ti_current)
-              cell_drift_multipole(cpk, e);
-            if (lock_unlock(&cpk->grav.mlock) != 0)
-              error("Impossible to unlock m-pole");
+            /* Atomically drift the multipole in cpk if needs be. */
+            cell_drift_multipole_if_needed(cpk, e);
 
             /* Check if we can no longer use the mesh */
             if (cell_cant_use_mesh_anymore(e, cpj, cpk)) {
@@ -1910,19 +1902,11 @@ static int cell_check_grav_mesh_pairs_recursive(struct cell *ci,
           /* Can we use the mesh for this pair? */
           if (cell_can_use_mesh(e, cpi, cpj)) {
 
-            /* Atomically drift the multipole in ci if needs be. */
-            lock_lock(&cpi->grav.mlock);
-            if (cpi->grav.ti_old_multipole < e->ti_current)
-              cell_drift_multipole(cpi, e);
-            if (lock_unlock(&cpi->grav.mlock) != 0)
-              error("Impossible to unlock m-pole");
+            /* Atomically drift the multipole in cpi if needs be. */
+            cell_drift_multipole_if_needed(cpi, e);
 
-            /* Atomically drift the multipole in cj if needs be. */
-            lock_lock(&cpj->grav.mlock);
-            if (cpj->grav.ti_old_multipole < e->ti_current)
-              cell_drift_multipole(cpj, e);
-            if (lock_unlock(&cpj->grav.mlock) != 0)
-              error("Impossible to unlock m-pole");
+            /* Atomically drift the multipole in cpj if needs be. */
+            cell_drift_multipole_if_needed(cpj, e);
 
             /* Check if we can no longer use the mesh */
             if (cell_cant_use_mesh_anymore(e, cpi, cpj)) {
@@ -1989,26 +1973,13 @@ void cell_check_grav_mesh_pairs(struct cell *c, struct engine *e) {
     return;
   }
 
-  /* Compute maximal distance where we can expect a direct interaction */
-  const float distance = gravity_M2L_min_accept_distance(
-      e->gravity_properties, sqrtf(3) * cells[0].width[0], s->max_softening,
-      s->min_a_grav, s->max_mpole_power, /*periodic=*/1);
-
-  /* Convert the maximal search distance to a number of cells */
-  const int delta = max((int)(sqrt(3) * distance / cells[0].width[0]) + 1, 2);
-  int delta_m = delta;
-  int delta_p = delta;
-
-  /* Special case where every cell is in range of every other one */
-  if (delta >= cdim[0] / 2) {
-    if (cdim[0] % 2 == 0) {
-      delta_m = cdim[0] / 2;
-      delta_p = cdim[0] / 2 - 1;
-    } else {
-      delta_m = cdim[0] / 2;
-      delta_p = cdim[0] / 2;
-    }
-  }
+  /* Check the same range used to create the gravity pair tasks. */
+#ifdef SWIFT_DEBUG_CHECKS
+  if (s->grav_P2P_search_delta_m == 0)
+    error("Gravity pair search range has not been set");
+#endif
+  const int delta_m = s->grav_P2P_search_delta_m;
+  const int delta_p = s->grav_P2P_search_delta_p;
 
   /* Get the cell index and integer indices in the top-level grid */
   const int cid = c - cells;
@@ -2046,6 +2017,243 @@ void cell_check_grav_mesh_pairs(struct cell *c, struct engine *e) {
               "Pair interaction triggers a rebuild due to mesh pair failure");
           return;
         }
+      }
+    }
+  }
+}
+
+/**
+ * @brief Is a (pair of) cell(s) of the mesh check large enough to be cut
+ * further by cell_check_grav_mesh_pairs_split()?
+ */
+static int cell_check_grav_mesh_pairs_is_large(const struct cell *ci,
+                                               const struct cell *cj,
+                                               const long long target) {
+  if (ci->grav.count > target) return 1;
+  if (cj != NULL && cj->grav.count > target) return 1;
+  return 0;
+}
+
+/**
+ * @brief Does cell_check_grav_mesh_pairs_recursive() do anything for this
+ * (pair of) cell(s)? If not, it returns 0 without any side effect and the
+ * piece can be dropped.
+ */
+static int cell_check_grav_mesh_pairs_has_work(const struct cell *ci,
+                                               const struct cell *cj) {
+  if (cj == NULL)
+    return cell_can_split_self_gravity_task(ci) &&
+           ci->grav.count >= space_subsize_self_grav;
+
+  if (!cell_can_split_pair_gravity_task(ci) ||
+      !cell_can_split_pair_gravity_task(cj))
+    return 0;
+  const long long gcount_i = ci->grav.count;
+  const long long gcount_j = cj->grav.count;
+  return gcount_i * gcount_j >= ((long long)space_subsize_pair_grav);
+}
+
+/**
+ * @brief Cut the check of a large (pair of) cell(s) into pieces.
+ *
+ * @param ci The first #cell.
+ * @param cj The second #cell (NULL for a self-interaction).
+ * @param e The #engine.
+ * @param target The largest number of #gpart of a cell handed out whole.
+ * @param add Function receiving the pieces.
+ * @param data Data passed to add.
+ */
+static void cell_check_grav_mesh_pairs_expand(
+    struct cell *ci, struct cell *cj, struct engine *e, const long long target,
+    cell_check_grav_mesh_pairs_add_fn add, void *data) {
+
+  struct space *s = e->s;
+
+  /* Self-interaction? */
+  if (cj == NULL) {
+
+    /* Same tests as cell_check_grav_mesh_pairs_recursive() */
+    if (!cell_can_split_self_gravity_task(ci)) return;
+    if (ci->grav.count < space_subsize_self_grav) return;
+
+    /* Self interactions of the progeny */
+    for (int k = 0; k < 8; k++) {
+      struct cell *cp = ci->progeny[k];
+      if (cp == NULL) continue;
+      if (cell_check_grav_mesh_pairs_is_large(cp, NULL, target))
+        cell_check_grav_mesh_pairs_expand(cp, NULL, e, target, add, data);
+      else if (cell_check_grav_mesh_pairs_has_work(cp, NULL))
+        add(data, cp, NULL, /*leaf=*/0);
+    }
+
+    /* Pair interactions between the progeny */
+    int has_mesh_pairs = 0;
+    for (int j = 0; j < 8; j++) {
+      struct cell *cpj = ci->progeny[j];
+      if (cpj == NULL) continue;
+      for (int k = j + 1; k < 8; k++) {
+        struct cell *cpk = ci->progeny[k];
+        if (cpk == NULL) continue;
+
+        if (cell_can_use_mesh(e, cpj, cpk))
+          has_mesh_pairs = 1;
+        else if (cell_check_grav_mesh_pairs_is_large(cpj, cpk, target))
+          cell_check_grav_mesh_pairs_expand(cpj, cpk, e, target, add, data);
+        else if (cell_check_grav_mesh_pairs_has_work(cpj, cpk))
+          add(data, cpj, cpk, /*leaf=*/0);
+      }
+    }
+
+    /* The progeny pairs using the mesh, all in one piece */
+    if (has_mesh_pairs) add(data, ci, NULL, /*leaf=*/1);
+
+  } else {
+
+    /* Same tests as cell_check_grav_mesh_pairs_recursive() */
+    if (!cell_can_split_pair_gravity_task(ci) ||
+        !cell_can_split_pair_gravity_task(cj))
+      return;
+    const long long gcount_i = ci->grav.count;
+    const long long gcount_j = cj->grav.count;
+    if (gcount_i * gcount_j < ((long long)space_subsize_pair_grav)) return;
+
+    int has_mesh_pairs = 0;
+    for (int i = 0; i < 8; i++) {
+      struct cell *cpi = ci->progeny[i];
+      if (cpi == NULL) continue;
+      for (int j = 0; j < 8; j++) {
+        struct cell *cpj = cj->progeny[j];
+        if (cpj == NULL) continue;
+
+        if (cell_can_use_mesh(e, cpi, cpj))
+          has_mesh_pairs = 1;
+        else if (cell_can_use_pair_mm(cpi, cpj, e, s, /*use_rebuild_data=*/1,
+                                      /*is_tree_walk=*/1))
+          continue; /* Handled by a M-M task */
+        else if (cell_check_grav_mesh_pairs_is_large(cpi, cpj, target))
+          cell_check_grav_mesh_pairs_expand(cpi, cpj, e, target, add, data);
+        else if (cell_check_grav_mesh_pairs_has_work(cpi, cpj))
+          add(data, cpi, cpj, /*leaf=*/0);
+      }
+    }
+
+    /* The progeny pairs using the mesh, all in one piece */
+    if (has_mesh_pairs) add(data, ci, cj, /*leaf=*/1);
+  }
+}
+
+/**
+ * @brief Cut the mesh-pair check of a large top-level cell into pieces that
+ * can be checked concurrently.
+ *
+ * Unlike cell_check_grav_mesh_pairs(), this does not test e->forcerebuild:
+ * the pieces do it when they are run.
+ *
+ * @param c The top-level #cell.
+ * @param e The #engine.
+ * @param target The largest number of #gpart of a cell handed out whole.
+ * @param add Function receiving the pieces.
+ * @param data Data passed to add.
+ */
+void cell_check_grav_mesh_pairs_split(struct cell *c, struct engine *e,
+                                      const long long target,
+                                      cell_check_grav_mesh_pairs_add_fn add,
+                                      void *data) {
+
+  struct space *s = e->s;
+  const int cdim[3] = {s->cdim[0], s->cdim[1], s->cdim[2]};
+  struct cell *cells = s->cells_top;
+
+  /* Same early exits as cell_check_grav_mesh_pairs() (but forcerebuild) */
+  if (c->grav.count == 0) return;
+  if (!(e->policy & engine_policy_self_gravity)) return;
+  if (!s->periodic) return;
+
+#ifdef SWIFT_DEBUG_CHECKS
+  if (s->grav_P2P_search_delta_m == 0)
+    error("Gravity pair search range has not been set");
+  if (c->depth != 0) error("Not a top-level cell!");
+#endif
+  const int delta_m = s->grav_P2P_search_delta_m;
+  const int delta_p = s->grav_P2P_search_delta_p;
+
+  const int cid = c - cells;
+  const int i = cid / (cdim[1] * cdim[2]);
+  const int j = (cid / cdim[2]) % cdim[1];
+  const int k = cid % cdim[2];
+
+  /* The self-interaction */
+  if (cell_check_grav_mesh_pairs_is_large(c, NULL, target))
+    cell_check_grav_mesh_pairs_expand(c, NULL, e, target, add, data);
+  else if (cell_check_grav_mesh_pairs_has_work(c, NULL))
+    add(data, c, NULL, /*leaf=*/0);
+
+  /* The pairs with the other top-level cells in range (same loop as in
+   * cell_check_grav_mesh_pairs()) */
+  for (int ii = i - delta_m; ii <= i + delta_p; ii++) {
+    for (int jj = j - delta_m; jj <= j + delta_p; jj++) {
+      for (int kk = k - delta_m; kk <= k + delta_p; kk++) {
+
+        const int iii = (ii + cdim[0]) % cdim[0];
+        const int jjj = (jj + cdim[1]) % cdim[1];
+        const int kkk = (kk + cdim[2]) % cdim[2];
+
+        const int cjd = cell_getid(cdim, iii, jjj, kkk);
+        struct cell *cj = &cells[cjd];
+
+        if (cid >= cjd || cj->grav.count == 0) continue;
+
+        if (cell_check_grav_mesh_pairs_is_large(c, cj, target))
+          cell_check_grav_mesh_pairs_expand(c, cj, e, target, add, data);
+        else if (cell_check_grav_mesh_pairs_has_work(c, cj))
+          add(data, c, cj, /*leaf=*/0);
+      }
+    }
+  }
+}
+
+/**
+ * @brief Run one piece of the mesh-pair check handed out by
+ * cell_check_grav_mesh_pairs_split().
+ *
+ * @param ci The first #cell.
+ * @param cj The second #cell (NULL for a self-interaction).
+ * @param leaf Check the progeny pairs of the (pair of) cell(s) that use the
+ * mesh (1) or check the (pair of) cell(s) recursively (0)?
+ * @param e The #engine.
+ */
+void cell_check_grav_mesh_pairs_piece(struct cell *ci, struct cell *cj,
+                                      const int leaf, struct engine *e) {
+
+  /* Same early exit as cell_check_grav_mesh_pairs() */
+  if (e->forcerebuild) return;
+
+  if (!leaf) {
+    if (cell_check_grav_mesh_pairs_recursive(ci, cj, e))
+      message("Mesh pair check triggers a rebuild due to mesh pair failure.");
+    return;
+  }
+
+  /* The progeny pairs of ci (self) or of ci and cj (pair) that use the mesh,
+   * found and checked as in cell_check_grav_mesh_pairs_recursive() */
+  for (int i = 0; i < 8; i++) {
+    struct cell *cpi = ci->progeny[i];
+    if (cpi == NULL) continue;
+    for (int j = (cj == NULL) ? i + 1 : 0; j < 8; j++) {
+      struct cell *cpj = (cj == NULL) ? ci->progeny[j] : cj->progeny[j];
+      if (cpj == NULL) continue;
+      if (!cell_can_use_mesh(e, cpi, cpj)) continue;
+
+      /* Atomically drift the multipole in cpi if needs be. */
+      cell_drift_multipole_if_needed(cpi, e);
+
+      /* Atomically drift the multipole in cpj if needs be. */
+      cell_drift_multipole_if_needed(cpj, e);
+
+      if (cell_cant_use_mesh_anymore(e, cpi, cpj)) {
+        atomic_inc(&e->forcerebuild);
+        message("Mesh pair check triggers a rebuild due to mesh pair failure.");
+        return;
       }
     }
   }

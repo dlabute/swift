@@ -321,6 +321,12 @@ struct space {
   /*! Max multipole power accross all top-level cells */
   float max_mpole_power[SELF_GRAVITY_MULTIPOLE_ORDER + 1];
 
+  /*! Gravity pair search range in the negative direction. */
+  int grav_P2P_search_delta_m;
+
+  /*! Gravity pair search range in the positive direction. */
+  int grav_P2P_search_delta_p;
+
   /* Initial mean mass of each particle type in the system. */
   double initial_mean_mass_particles[swift_type_count];
 
@@ -350,6 +356,9 @@ struct space {
 
   /*! Structure dealing with the computation of a unique ID */
   struct unique_id unique_id;
+
+  /*! The cells with a gravity unskip flag to clear at the end of the unskip */
+  struct cell_grav_unskip_list *grav_unskip_flagged;
 
   /*! Have the top-level cells' time-steps been updated? */
   char *cells_top_updated;
