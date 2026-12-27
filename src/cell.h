@@ -30,6 +30,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 
 /* Local includes. */
 #include "align.h"
@@ -1195,35 +1196,34 @@ __attribute__((always_inline)) INLINE static int cell_can_split_self_hydro_task(
 __attribute__((always_inline)) INLINE static int
 cell_can_split_pair_gravity_task(const struct cell *c) {
 
-  /* Is the cell split and still far from the leaves ? */
-  return c->split && ((c->maxdepth - c->depth) > space_subdepth_diff_grav);
+  if (!c->split) return 0;
+
+  /* Use the same density check as in self grav tasks. */
+  const double max_density = space_splitsize * pow(8.0, c->maxdepth);
+  return max_density >= space_subsize_self_grav_min_density;
 }
 
 /**
- * @brief Can a self gravity task associated with a cell be split into smaller
- * sub-tasks.
+ * @brief Can the self gravity task of a cell be split into smaller tasks?
+ *
+ * Split if the cell has sub-cells, enough particles and a dense region inside.
+ * Density = particles per top-level cell volume: the number of particles a
+ * top-level cell would hold if it were as crowded as this cell. We don't have
+ * the density of each sub-cell, so use the theoretical maximum density inside
+ * the cell, given the split size: cell_split_size x 8^maxdepth.
  *
  * @param c The #cell.
  */
 __attribute__((always_inline)) INLINE static int
 cell_can_split_self_gravity_task(const struct cell *c) {
 
-  /* Is the cell split and still far from the leaves ? */
-  return c->split && ((c->maxdepth - c->depth) > space_subdepth_diff_grav);
-}
+  if (!c->split) return 0;
 
-/**
- * @brief Can a self FOF task associated with a cell be split into smaller
- * sub-tasks.
- *
- * @param c The #cell.
- */
-__attribute__((always_inline)) INLINE static int cell_can_split_self_fof_task(
-    const struct cell *c) {
+  /* Minimum particle check */
+  if (c->grav.count < space_subsize_self_grav) return 0;
 
-  /* Is the cell split ? */
-  return c->split && c->grav.count > 5000 &&
-         ((c->maxdepth - c->depth) > space_subdepth_diff_grav);
+  const double max_density = space_splitsize * pow(8.0, c->maxdepth);
+  return max_density >= space_subsize_self_grav_min_density;
 }
 
 /**

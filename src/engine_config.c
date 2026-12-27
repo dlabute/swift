@@ -926,11 +926,20 @@ void engine_config(int restart, int fof, struct engine *e,
         params, "Scheduler:cell_sub_size_pair_grav", space_subsize_pair_grav);
     space_subsize_self_grav = parser_get_opt_param_int(
         params, "Scheduler:cell_sub_size_self_grav", space_subsize_self_grav);
+
+    /* A pair limit of 0 means: work it out from the self limit, so both kinds
+     * of tasks are split at the same amount of work. */
+    if (space_subsize_pair_grav == 0)
+      space_subsize_pair_grav =
+          min((long long)space_subsize_self_grav * space_subsize_self_grav / 2,
+              (long long)INT_MAX);
+
+    space_subsize_self_grav_min_density = parser_get_opt_param_double(
+        params, "Scheduler:cell_sub_size_self_grav_min_density",
+        space_subsize_self_grav_min_density);
+
     space_splitsize = parser_get_opt_param_int(
         params, "Scheduler:cell_split_size", space_splitsize);
-    space_subdepth_diff_grav =
-        parser_get_opt_param_int(params, "Scheduler:cell_subdepth_diff_grav",
-                                 space_subdepth_diff_grav_default);
     space_extra_parts = parser_get_opt_param_int(
         params, "Scheduler:cell_extra_parts", space_extra_parts_default);
     space_extra_sparts = parser_get_opt_param_int(

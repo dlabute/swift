@@ -69,7 +69,8 @@ int space_subsize_pair_stars = space_subsize_pair_stars_default;
 int space_subsize_self_interactions = space_subsize_self_interactions_default;
 int space_subsize_pair_grav = space_subsize_pair_grav_default;
 int space_subsize_self_grav = space_subsize_self_grav_default;
-int space_subdepth_diff_grav = space_subdepth_diff_grav_default;
+double space_subsize_self_grav_min_density =
+    space_subsize_self_grav_min_density_default;
 int space_maxsize = space_maxsize_default;
 int space_grid_split_threshold = space_grid_split_threshold_default;
 
@@ -1285,13 +1286,21 @@ void space_init(struct space *s, struct swift_params *params,
   space_subsize_self_grav =
       parser_get_opt_param_int(params, "Scheduler:cell_sub_size_self_grav",
                                space_subsize_self_grav_default);
+
+  /* A pair limit of 0 means: work it out from the self limit, so both kinds of
+   * tasks are split at the same amount of work. */
+  if (space_subsize_pair_grav == 0)
+    space_subsize_pair_grav =
+        min((long long)space_subsize_self_grav * space_subsize_self_grav / 2,
+            (long long)INT_MAX);
+
+  space_subsize_self_grav_min_density = parser_get_opt_param_double(
+      params, "Scheduler:cell_sub_size_self_grav_min_density",
+      space_subsize_self_grav_min_density_default);
   space_splitsize = parser_get_opt_param_int(
       params, "Scheduler:cell_split_size", space_splitsize_default);
   space_grid_split_threshold = parser_get_opt_param_int(
       params, "Scheduler:grid_split_threshold", space_grid_split_threshold);
-  space_subdepth_diff_grav =
-      parser_get_opt_param_int(params, "Scheduler:cell_subdepth_diff_grav",
-                               space_subdepth_diff_grav_default);
 
   space_recurse_size_self_hydro =
       parser_get_opt_param_int(params, "Scheduler:cell_recurse_size_self_hydro",
@@ -1351,7 +1360,8 @@ void space_init(struct space *s, struct swift_params *params,
   if (verbose) {
     message("max_size set to %d split_size set to %d", space_maxsize,
             space_splitsize);
-    message("subdepth_grav set to %d", space_subdepth_diff_grav);
+    message("sub_size_self_grav_min_density set to %e",
+            space_subsize_self_grav_min_density);
     message(
         "sub_size_pair_hydro set to %d, sub_size_self_interactions set to %d",
         space_subsize_pair_hydro, space_subsize_self_interactions);
@@ -2621,8 +2631,9 @@ void space_struct_dump(struct space *s, FILE *stream) {
                        "space_subsize_pair_grav", "space_subsize_pair_grav");
   restart_write_blocks(&space_subsize_self_grav, sizeof(int), 1, stream,
                        "space_subsize_self_grav", "space_subsize_self_grav");
-  restart_write_blocks(&space_subdepth_diff_grav, sizeof(int), 1, stream,
-                       "space_subdepth_diff_grav", "space_subdepth_diff_grav");
+  restart_write_blocks(&space_subsize_self_grav_min_density, sizeof(double), 1,
+                       stream, "space_subsize_self_grav_min_density",
+                       "space_subsize_self_grav_min_density");
   restart_write_blocks(&space_extra_parts, sizeof(int), 1, stream,
                        "space_extra_parts", "space_extra_parts");
   restart_write_blocks(&space_extra_gparts, sizeof(int), 1, stream,
@@ -2730,8 +2741,8 @@ void space_struct_restore(struct space *s, FILE *stream) {
                       "space_subsize_pair_grav");
   restart_read_blocks(&space_subsize_self_grav, sizeof(int), 1, stream, NULL,
                       "space_subsize_self_grav");
-  restart_read_blocks(&space_subdepth_diff_grav, sizeof(int), 1, stream, NULL,
-                      "space_subdepth_diff_grav");
+  restart_read_blocks(&space_subsize_self_grav_min_density, sizeof(double), 1,
+                      stream, NULL, "space_subsize_self_grav_min_density");
   restart_read_blocks(&space_extra_parts, sizeof(int), 1, stream, NULL,
                       "space_extra_parts");
   restart_read_blocks(&space_extra_gparts, sizeof(int), 1, stream, NULL,
