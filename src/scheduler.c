@@ -65,37 +65,6 @@
 void scheduler_clear_active(struct scheduler *s) { s->active_count = 0; }
 
 /**
- * @brief Increase the space available for unlocks. Only call when
- *        current index == s->size_unlock;
- */
-static void scheduler_extend_unlocks(struct scheduler *s) {
-  /* Allocate the new buffer. */
-  const int size_unlocks_new = s->size_unlocks * 2;
-  struct task **unlocks_new = (struct task **)swift_malloc(
-      "unlocks", sizeof(struct task *) * size_unlocks_new);
-  int *unlock_ind_new =
-      (int *)swift_malloc("unlock_ind", sizeof(int) * size_unlocks_new);
-  if (unlocks_new == NULL || unlock_ind_new == NULL)
-    error("Failed to re-allocate unlocks.");
-
-  /* Wait for all writes to the old buffer to complete. */
-  while (s->completed_unlock_writes < s->size_unlocks) {
-    /* Nothing to do here. */
-  }
-
-  /* Copy the buffers. */
-  memcpy(unlocks_new, s->unlocks, sizeof(struct task *) * s->size_unlocks);
-  memcpy(unlock_ind_new, s->unlock_ind, sizeof(int) * s->size_unlocks);
-  swift_free("unlocks", s->unlocks);
-  swift_free("unlock_ind", s->unlock_ind);
-  s->unlocks = unlocks_new;
-  s->unlock_ind = unlock_ind_new;
-
-  /* Publish the new buffer size. */
-  s->size_unlocks = size_unlocks_new;
-}
-
-/**
  * @brief Add an unlock_task to the given task.
  *
  * @param s The #scheduler.
@@ -110,30 +79,13 @@ void scheduler_addunlock(struct scheduler *s, struct task *ta,
   if (tb == NULL) error("Unlocked task is NULL.");
 #endif
 
-  /* Get an index at which to store this unlock. */
-  const int ind = atomic_inc(&s->nr_unlocks);
+  /* Get the calling thread's dependency buffer. */
+  int tid = threadpool_gettid();
+  struct scheduler_unlock_buffer *buffer = &s->unlock_buffers[tid];
 
-  /* Does the buffer need to be grown? */
-  if (ind == s->size_unlocks) scheduler_extend_unlocks(s);
-
-#ifdef SWIFT_DEBUG_CHECKS
-  if (ind > s->size_unlocks * 2)
-    message("unlocks guard enabled: %d / %d", ind, s->size_unlocks);
-#endif
-
-  /* Wait for there to actually be space at my index. */
-  while (ind > s->size_unlocks) {
-    /* Nothing to do here. */
-  }
-
-  /* Guard against case when more than (old) s->size_unlocks unlocks
-   * are now pending. */
-  if (ind == s->size_unlocks) scheduler_extend_unlocks(s);
-
-  /* Write the unlock to the scheduler. */
-  s->unlocks[ind] = tb;
-  s->unlock_ind[ind] = ta - s->tasks;
-  atomic_inc(&s->completed_unlock_writes);
+  /* Append the dependency to the thread-local buffer. */
+  task_ptr_array_append(&buffer->unlocks, tb);
+  swift_int_array_append(&buffer->unlock_ind, ta - s->tasks);
 }
 
 /**
@@ -212,62 +164,87 @@ struct unlock_extra_data {
   struct scheduler *s;
   int *counts;
   int *offsets;
-  struct task **unlocks;
-  struct task **scheduler_unlocks;
 };
 
-/**
- * @brief Count the number of tasks unlocking each task
- *
- * @param map_data the index of unlocks in this pool thread.
- * @param num_elements the number of indexes in this pool thread
- * @param extra_data The scheduler and the count array.
- */
-void scheduler_set_unlock_counts_mapper(void *map_data, int num_elements,
-                                        void *extra_data) {
+/* A slice references part of a thread-local buffer without copying its data. */
+struct scheduler_unlock_slice {
+  const int *unlock_ind;
+  struct task *const *unlocks;
+  size_t count;
+};
 
-  struct unlock_extra_data *data = (struct unlock_extra_data *)extra_data;
-  int *counts = (int *)data->counts;
+/* Count outgoing and incoming dependencies directly from the per-thread buffers. */
+static void scheduler_set_unlock_counts_cb(void *map_data, int num_elements,
+                                            void *extra_data) {
+  struct unlock_extra_data *data = extra_data;
   struct scheduler *s = data->s;
-  int *volatile unlock_ind = (int *)map_data;
+  int *counts = data->counts;
+  const struct scheduler_unlock_slice *slices = map_data;
 
-  for (int k = 0; k < num_elements; k++) {
-    atomic_inc(&counts[unlock_ind[k]]);
+  for (int i = 0; i < num_elements; i++) {
+    const int *unlock_ind = slices[i].unlock_ind;
+    struct task *const *unlocks = slices[i].unlocks;
+    const size_t count = slices[i].count;
 
-    /* Check that we are not overflowing */
-    if (counts[unlock_ind[k]] < 0)
-      error(
-          "Task (type=%s/%s) unlocking more than %lld other tasks!\n"
-          "This likely a result of having tasks at vastly different levels"
-          "in the tree.\nYou may want to play with the 'Scheduler' "
-          "parameters to modify the task splitting strategy and reduce"
-          "the difference in task depths.",
-          taskID_names[s->tasks[unlock_ind[k]].type],
-          subtaskID_names[s->tasks[unlock_ind[k]].subtype],
-          (1LL << (8 * sizeof(int) - 1)) - 1);
+    for (size_t k = 0; k < count; k++) {
+      const int ind = unlock_ind[k];
+
+      /* Count outgoing dependencies for the sorted dependency array. */
+      if (atomic_inc(&counts[ind]) == INT_MAX)
+        error(
+            "Task (type=%s/%s) unlocking more than %lld other tasks!\n"
+            "This likely a result of having tasks at vastly different levels"
+            "in the tree.\nYou may want to play with the 'Scheduler' "
+            "parameters to modify the task splitting strategy and reduce"
+            "the difference in task depths.",
+            taskID_names[s->tasks[ind].type],
+            subtaskID_names[s->tasks[ind].subtype],
+            (1LL << (8 * sizeof(int) - 1)) - 1);
+
+      /* Count incoming dependencies for ranking in the same pass.
+       * The wait counters were initialized to zero by scheduler_addtask(). */
+      atomic_inc(&unlocks[k]->wait);
+    }
   }
 }
 
-/**
- * @brief Count the number of tasks unlocking each task
- *
- * @param map_data the index of unlocks in this pool thread.
- * @param num_elements the number of indexes in this pool thread
- * @param extra_data The scheduler and the list of offsets
- */
-void scheduler_set_unlock_sorts_mapper(void *map_data, int num_elements,
-                                       void *extra_data) {
+/* Sort dependencies directly from the per-thread buffers. */
+static void scheduler_set_unlock_sorts_cb(void *map_data, int num_elements,
+                                           void *extra_data) {
+  struct unlock_extra_data *data = extra_data;
+  struct task **unlocks = data->s->unlocks;
+  int *offsets = data->offsets;
+  const struct scheduler_unlock_slice *slices = map_data;
 
-  struct unlock_extra_data *data = (struct unlock_extra_data *)extra_data;
-  const struct scheduler *s = data->s;
-  struct task **unlocks = data->unlocks;
-  int *volatile offsets = data->offsets;
-  int *unlock_ind = (int *)map_data;
-  const size_t delta = unlock_ind - s->unlock_ind;
+  for (int i = 0; i < num_elements; i++) {
+    const int *unlock_ind = slices[i].unlock_ind;
+    struct task *const *buffer_unlocks = slices[i].unlocks;
+    const size_t count = slices[i].count;
 
+    /* Reserve a unique destination slot within each source task's
+     * dependency range. Several buffers may contain the same source task. */
+    for (size_t k = 0; k < count; k++)
+      unlocks[atomic_inc(&offsets[unlock_ind[k]])] = buffer_unlocks[k];
+  }
+}
+
+/* Assign each task its dependency count and pointer into the sorted array. */
+static void scheduler_set_unlock_pointers_cb(void *map_data, int num_elements,
+                                              void *extra_data) {
+  struct unlock_extra_data *data = extra_data;
+  struct scheduler *s = data->s;
+  struct task *tasks = map_data;
+
+  /* Locate the dependency counts and offsets belonging to this chunk. */
+  const size_t first = tasks - s->tasks;
+  const int *counts = &data->counts[first];
+  const int *offsets = &data->offsets[first];
+  struct task **unlocks = s->unlocks;
+
+  /* Each thread updates a distinct range of tasks. */
   for (int k = 0; k < num_elements; k++) {
-    const int ind = unlock_ind[k];
-    unlocks[atomic_inc(&offsets[ind])] = s->unlocks[k + delta];
+    tasks[k].nr_unlock_tasks = counts[k];
+    tasks[k].unlock_tasks = &unlocks[offsets[k]];
   }
 }
 
@@ -278,6 +255,60 @@ void scheduler_set_unlock_sorts_mapper(void *map_data, int num_elements,
  * @param tp the #threadpool.
  */
 void scheduler_set_unlocks(struct scheduler *s, struct threadpool *tp) {
+
+  /* Count the accumulated dependencies across all threads. */
+  s->nr_unlocks = 0;
+  for (int k = 0; k < tp->num_threads; k++)
+    s->nr_unlocks += s->unlock_buffers[k].unlocks.count;
+
+  /* Expand the final dependency array only when more capacity is required. */
+  if (s->nr_unlocks > s->size_unlocks) {
+    int new_size = s->nr_unlocks;
+    if (s->size_unlocks <= INT_MAX / 2 && new_size < 2 * s->size_unlocks)
+      new_size = 2 * s->size_unlocks;
+
+    swift_free("unlocks", s->unlocks);
+    s->unlocks = swift_malloc("unlocks", sizeof(struct task *) * new_size);
+    if (s->unlocks == NULL) error("Failed to allocate unlocks.");
+
+    s->size_unlocks = new_size;
+  }
+
+  /* Use the threadpool's usual chunk-sizing policy to balance work across
+   * threads even when some dependency buffers are much larger than others. */
+  size_t slice_size = s->nr_unlocks /
+                      ((size_t)tp->num_threads * threadpool_default_chunk_ratio);
+  if (slice_size == 0) slice_size = 1;
+
+  /* Count the slices required to cover all thread-local buffers. */
+  size_t nr_slices = 0;
+  for (int k = 0; k < tp->num_threads; k++) {
+    const size_t count = s->unlock_buffers[k].unlocks.count;
+    nr_slices += count / slice_size + (count % slice_size != 0);
+  }
+
+  /* Build a list of slices shared by the counting and sorting passes.
+   * Each slice references the original arrays; no dependencies are copied. */
+  struct scheduler_unlock_slice *slices = NULL;
+  if (nr_slices > 0) {
+    slices = swift_malloc("unlock_slices",
+                          sizeof(struct scheduler_unlock_slice) * nr_slices);
+    if (slices == NULL) error("Failed to allocate unlock slices.");
+
+    size_t ind = 0;
+    for (int k = 0; k < tp->num_threads; k++) {
+      const struct scheduler_unlock_buffer *buffer = &s->unlock_buffers[k];
+      const size_t count = buffer->unlocks.count;
+
+      for (size_t first = 0; first < count; first += slice_size) {
+        const size_t remaining = count - first;
+        slices[ind].unlock_ind = &buffer->unlock_ind.data[first];
+        slices[ind].unlocks = &buffer->unlocks.data[first];
+        slices[ind].count = remaining < slice_size ? remaining : slice_size;
+        ind++;
+      }
+    }
+  }
 
   /* Temporary extra data for the threadpool */
   struct unlock_extra_data extra_data;
@@ -291,9 +322,9 @@ void scheduler_set_unlocks(struct scheduler *s, struct threadpool *tp) {
 
   extra_data.s = s;
   extra_data.counts = counts;
-  threadpool_map(tp, scheduler_set_unlock_counts_mapper, s->unlock_ind,
-                 s->nr_unlocks, sizeof(int), threadpool_auto_chunk_size,
-                 &extra_data);
+  /* Count outgoing and incoming dependencies in one pass over the slices. */
+  threadpool_map(tp, scheduler_set_unlock_counts_cb, slices, nr_slices,
+                 sizeof(struct scheduler_unlock_slice), 1, &extra_data);
 
   /* Compute the offset for each unlock block. */
   int *offsets;
@@ -310,33 +341,20 @@ void scheduler_set_unlocks(struct scheduler *s, struct threadpool *tp) {
 #endif
   }
 
-  /* Create and fill a temporary array with the sorted unlocks. */
-  struct task **unlocks;
-  if ((unlocks = (struct task **)swift_malloc(
-           "unlocks", sizeof(struct task *) * s->size_unlocks)) == NULL)
-    error("Failed to allocate temporary unlocks array.");
-
+  /* Fill the final dependency array directly from the thread-local slices. */
   extra_data.offsets = offsets;
-  extra_data.unlocks = unlocks;
-  threadpool_map(tp, scheduler_set_unlock_sorts_mapper, s->unlock_ind,
-                 s->nr_unlocks, sizeof(int), threadpool_auto_chunk_size,
-                 &extra_data);
-
-  /* Swap the unlocks. */
-  swift_free("unlocks", s->unlocks);
-  s->unlocks = unlocks;
+  threadpool_map(tp, scheduler_set_unlock_sorts_cb, slices, nr_slices,
+                 sizeof(struct scheduler_unlock_slice), 1, &extra_data);
 
   /* Re-set the offsets. */
   offsets[0] = 0;
   for (int k = 1; k < s->nr_tasks; k++)
     offsets[k] = offsets[k - 1] + counts[k - 1];
 
-  /* Set the unlocks in the tasks. */
-  for (int k = 0; k < s->nr_tasks; k++) {
-    struct task *t = &s->tasks[k];
-    t->nr_unlock_tasks = counts[k];
-    t->unlock_tasks = &s->unlocks[offsets[k]];
-  }
+  /* Set the unlocks in the tasks in parallel. */
+  threadpool_map(tp, scheduler_set_unlock_pointers_cb, s->tasks,
+                 s->nr_tasks, sizeof(struct task),
+                 threadpool_auto_chunk_size, &extra_data);
 
 #ifdef SWIFT_DEBUG_CHECKS
   /* Verify that there are no duplicate unlocks. */
@@ -355,8 +373,108 @@ void scheduler_set_unlocks(struct scheduler *s, struct threadpool *tp) {
 #endif
 
   /* Clean up. */
+  if (slices != NULL) swift_free("unlock_slices", slices);
   swift_free("counts", counts);
   swift_free("offsets", offsets);
+}
+
+struct scheduler_rank_data {
+  struct scheduler *s;
+  int left;
+  int rank;
+};
+
+/* Batch task-index reservations to reduce contention on the shared counter. */
+#define scheduler_rank_batch_size 256
+
+/* Reserve a contiguous range of task indices and populate it. */
+static inline void scheduler_rank_flush(struct scheduler_rank_data *data,
+                                        int *tid, const int *ready,
+                                        const int count) {
+  if (count == 0) return;
+
+  /* Atomically reserve count slots so that concurrent threads write
+   * to distinct, non-overlapping regions of the task-index array. */
+  const int offset = atomic_add(&data->left, count);
+
+  /* The reserved slots are private to this thread. All writes will
+   * complete before the threadpool advances to the next dependency rank. */
+  memcpy(&tid[offset], ready, sizeof(int) * count);
+}
+
+/* Identify the initial tasks that have no incoming dependencies. */
+static void scheduler_rank_ready_cb(void *map_data, int num_elements,
+                                    void *extra_data) {
+  struct scheduler_rank_data *data = extra_data;
+  struct scheduler *s = data->s;
+  struct task *tasks = map_data;
+  int *tid = s->tasks_ind;
+
+  /* Accumulate ready task indices locally to avoid an atomic
+   * reservation for every individual task. */
+  int ready[scheduler_rank_batch_size];
+  int count = 0;
+
+  for (int k = 0; k < num_elements; k++) {
+    if (tasks[k].wait == 0) {
+      ready[count++] = &tasks[k] - s->tasks;
+
+      /* Reserve and populate a batch when the local buffer is full. */
+      if (count == scheduler_rank_batch_size) {
+        scheduler_rank_flush(data, tid, ready, count);
+        count = 0;
+      }
+    }
+  }
+
+  /* Publish any remaining task indices before returning. */
+  scheduler_rank_flush(data, tid, ready, count);
+}
+
+/* Assign ranks to the current dependency level and discover the next level. */
+static void scheduler_rank_level_cb(void *map_data, int num_elements,
+                                    void *extra_data) {
+  struct scheduler_rank_data *data = extra_data;
+
+  /* Cache the invariant scheduler pointer and rank locally, avoiding
+   * repeated reads from the cache line containing the shared counter. */
+  struct scheduler *s = data->s;
+  const int rank = data->rank;
+
+  /* Read the current dependency level and append newly eligible tasks
+   * beyond the end of that level in the scheduler's task-index array. */
+  const int *tid = map_data;
+  int *task_indices = s->tasks_ind;
+
+  /* Accumulate the next dependency level in batches. */
+  int ready[scheduler_rank_batch_size];
+  int count = 0;
+
+  for (int j = 0; j < num_elements; j++) {
+    struct task *t = &s->tasks[tid[j]];
+    t->rank = rank;
+
+    /* Satisfy the dependencies associated with this task. */
+    for (int k = 0; k < t->nr_unlock_tasks; k++) {
+      struct task *u = t->unlock_tasks[k];
+
+      /* Multiple threads may satisfy prerequisites of the same task.
+       * Only the thread that removes the final prerequisite may add
+       * that task to the next dependency level. */
+      if (atomic_dec(&u->wait) == 1) {
+        ready[count++] = u - s->tasks;
+
+        /* Reserve and populate a batch when the local buffer is full. */
+        if (count == scheduler_rank_batch_size) {
+          scheduler_rank_flush(data, task_indices, ready, count);
+          count = 0;
+        }
+      }
+    }
+  }
+
+  /* Publish remaining tasks before the threadpool completes this level. */
+  scheduler_rank_flush(data, task_indices, ready, count);
 }
 
 /**
@@ -369,47 +487,33 @@ void scheduler_ranktasks(struct scheduler *s) {
   int *tid = s->tasks_ind;
   const int nr_tasks = s->nr_tasks;
 
-  /* Run through the tasks and get all the waits right. */
-  for (int i = 0; i < nr_tasks; i++) {
-    struct task *t = &tasks[i];
+  struct scheduler_rank_data data = {
+      .s = s,
+      .left = 0,
+      .rank = 0
+  };
 
-    // Increment the waits of the dependances
-    for (int k = 0; k < t->nr_unlock_tasks; k++) {
-      t->unlock_tasks[k]->wait++;
-    }
-  }
+  /* Incoming dependencies were counted by scheduler_set_unlocks().
+   * Identify tasks with no incoming dependencies. */
+  threadpool_map(s->threadpool, scheduler_rank_ready_cb,
+                 tasks, nr_tasks, sizeof(struct task),
+                 threadpool_auto_chunk_size, &data);
 
-  /* Load the tids of tasks with no waits. */
-  int left = 0;
-  for (int k = 0; k < nr_tasks; k++)
-    if (tasks[k].wait == 0) {
-      tid[left] = k;
-      left += 1;
-    }
+  /* Process successive dependency levels in parallel. */
+  for (int j = 0; j < nr_tasks; data.rank++) {
+    /* All tasks in the current rank must already have been discovered. */
+    if (j == data.left)
+      error("Unsatisfiable task dependencies detected.");
 
-  /* Main loop. */
-  for (int j = 0, rank = 0; j < nr_tasks; rank++) {
-    /* Did we get anything? */
-    if (j == left) error("Unsatisfiable task dependencies detected.");
+    /* Save the end of this rank before threads append the next rank. */
+    const int left_old = data.left;
 
-    /* Unlock the next layer of tasks. */
-    const int left_old = left;
-    for (; j < left_old; j++) {
-      struct task *t = &tasks[tid[j]];
-      t->rank = rank;
-      /* message( "task %i of type %s has rank %i." , i ,
-          (t->type == task_type_self) ? "self" : (t->type == task_type_pair) ?
-         "pair" : "sort" , rank ); */
-      for (int k = 0; k < t->nr_unlock_tasks; k++) {
-        struct task *u = t->unlock_tasks[k];
-        if (--u->wait == 0) {
-          tid[left] = u - tasks;
-          left += 1;
-        }
-      }
-    }
+    /* The threadpool waits for every callback to complete before returning,
+     * ensuring all task indices for the next rank have been published. */
+    threadpool_map(s->threadpool, scheduler_rank_level_cb,
+                   &tid[j], left_old - j, sizeof(int),
+                   threadpool_auto_chunk_size, &data);
 
-    /* Move back to the old left (like Sanders!). */
     j = left_old;
   }
 
@@ -454,7 +558,13 @@ void scheduler_reset(struct scheduler *s, int size) {
   s->tasks_next = 0;
   s->waiting = 0;
   s->nr_unlocks = 0;
-  s->completed_unlock_writes = 0;
+
+  /* Reset the per-thread dependency arrays. */
+  for (int k = 0; k < s->threadpool->num_threads; k++) {
+    task_ptr_array_clear(&s->unlock_buffers[k].unlocks);
+    swift_int_array_clear(&s->unlock_buffers[k].unlock_ind);
+  }
+
   s->active_count = 0;
   s->total_ticks = 0;
 
@@ -462,22 +572,16 @@ void scheduler_reset(struct scheduler *s, int size) {
   for (int k = 0; k < s->nr_queues; k++) s->queues[k].tasks = s->tasks;
 }
 
-/**
- * @brief Compute the task weights
- *
- * @param s The #scheduler.
- * @param verbose Are we talkative?
- */
-void scheduler_reweight(struct scheduler *s, int verbose) {
-  const int nr_tasks = s->nr_tasks;
-  int *tid = s->tasks_ind;
+/* Compute the weights of a range of tasks. */
+static void scheduler_reweight_cb(void *map_data, int num_elements, void *data) {
+  struct scheduler *s = data;
+  int *tid = map_data;
   struct task *tasks = s->tasks;
   const int nodeID = s->nodeID;
   const float wscale = 0.001f;
-  const ticks tic = getticks();
 
   /* Run through the tasks backwards and set their weights. */
-  for (int k = nr_tasks - 1; k >= 0; k--) {
+  for (int k = num_elements - 1; k >= 0; k--) {
     struct task *t = &tasks[tid[k]];
     float cost = 0.f;
     t->weight = 0.f;
@@ -761,19 +865,46 @@ void scheduler_reweight(struct scheduler *s, int verbose) {
     }
     t->weight += cost;
   }
+}
+
+/**
+ * @brief Compute the task weights in reverse dependency rank order.
+ *
+ * @param s The #scheduler.
+ * @param verbose Are we talkative?
+ */
+void scheduler_reweight(struct scheduler *s, int verbose) {
+  const ticks tic = getticks();
+  struct task *tasks = s->tasks;
+  int *tid = s->tasks_ind;
+
+  /* Process each dependency rank in reverse order. */
+  for (int end = s->nr_tasks; end > 0;) {
+    const int rank = tasks[tid[end - 1]].rank;
+
+    /* Find the first task of this rank using binary search. */
+    int first = 0, last = end - 1;
+    while (first < last) {
+      const int mid = first + (last - first) / 2;
+      if (tasks[tid[mid]].rank < rank)
+        first = mid + 1;
+      else
+        last = mid;
+    }
+
+    /* All tasks within this rank can be weighted independently. */
+    threadpool_map(s->threadpool, scheduler_reweight_cb,
+                   &tid[first], end - first, sizeof(int),
+                   threadpool_auto_chunk_size, s);
+
+    end = first;
+  }
 
   if (verbose)
     message("took %.3f %s.", clocks_from_ticks(getticks() - tic),
             clocks_getunit());
-
-  /* int min = tasks[0].weight, max = tasks[0].weight;
-  for ( int k = 1 ; k < nr_tasks ; k++ )
-      if ( tasks[k].weight < min )
-          min = tasks[k].weight;
-      else if ( tasks[k].weight > max )
-          max = tasks[k].weight;
-  message( "task weights are in [ %i , %i ]." , min , max ); */
 }
+
 
 /**
  * @brief #threadpool_map function which runs through the task
@@ -1460,15 +1591,25 @@ void scheduler_init(struct scheduler *s, struct space *space, int nr_tasks,
       pthread_mutex_init(&s->sleep_mutex, NULL) != 0)
     error("Failed to initialize sleep barrier.");
 
-  /* Init the unlocks. */
+  /* Allocate the final dependency array. */
   if ((s->unlocks = (struct task **)swift_malloc(
-           "unlocks", sizeof(struct task *) * scheduler_init_nr_unlocks)) ==
-          NULL ||
-      (s->unlock_ind = (int *)swift_malloc(
-           "unlock_ind", sizeof(int) * scheduler_init_nr_unlocks)) == NULL)
+           "unlocks", sizeof(struct task *) * scheduler_init_nr_unlocks)) == NULL)
     error("Failed to allocate unlocks.");
+
+  /* Init the unlocks. */
   s->nr_unlocks = 0;
   s->size_unlocks = scheduler_init_nr_unlocks;
+
+  /* Allocate and initialize the per-thread dependency buffers. */
+  if (swift_memalign("unlock_buffers", (void **)&s->unlock_buffers, 64,
+                     sizeof(struct scheduler_unlock_buffer) * tp->num_threads) != 0)
+    error("Failed to allocate per-thread unlock buffers.");
+
+  const size_t initial_capacity = scheduler_init_nr_unlocks / tp->num_threads;
+  for (int k = 0; k < tp->num_threads; k++) {
+    task_ptr_array_init(&s->unlock_buffers[k].unlocks, initial_capacity);
+    swift_int_array_init(&s->unlock_buffers[k].unlock_ind, initial_capacity);
+  }
 
   /* Set the scheduler variables. */
   s->nr_queues = nr_queues;
@@ -1522,7 +1663,14 @@ void scheduler_print_tasks(const struct scheduler *s, const char *fileName) {
 void scheduler_clean(struct scheduler *s) {
   scheduler_free_tasks(s);
   swift_free("unlocks", s->unlocks);
-  swift_free("unlock_ind", s->unlock_ind);
+
+  /* Free the per-thread dependency buffers. */
+  for (int k = 0; k < s->threadpool->num_threads; k++) {
+    task_ptr_array_destroy(&s->unlock_buffers[k].unlocks);
+    swift_int_array_destroy(&s->unlock_buffers[k].unlock_ind);
+  }
+  swift_free("unlock_buffers", s->unlock_buffers);
+
   for (int i = 0; i < s->nr_queues; ++i) queue_clean(&s->queues[i]);
   swift_free("queues", s->queues);
 }
