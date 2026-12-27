@@ -65,9 +65,8 @@
 /* Split size. */
 int space_splitsize = space_splitsize_default;
 int space_subsize_pair_hydro = space_subsize_pair_hydro_default;
-int space_subsize_self_hydro = space_subsize_self_hydro_default;
 int space_subsize_pair_stars = space_subsize_pair_stars_default;
-int space_subsize_self_stars = space_subsize_self_stars_default;
+int space_subsize_self_interactions = space_subsize_self_interactions_default;
 int space_subsize_pair_grav = space_subsize_pair_grav_default;
 int space_subsize_self_grav = space_subsize_self_grav_default;
 int space_subdepth_diff_grav = space_subdepth_diff_grav_default;
@@ -1274,15 +1273,12 @@ void space_init(struct space *s, struct swift_params *params,
   space_subsize_pair_hydro =
       parser_get_opt_param_int(params, "Scheduler:cell_sub_size_pair_hydro",
                                space_subsize_pair_hydro_default);
-  space_subsize_self_hydro =
-      parser_get_opt_param_int(params, "Scheduler:cell_sub_size_self_hydro",
-                               space_subsize_self_hydro_default);
   space_subsize_pair_stars =
       parser_get_opt_param_int(params, "Scheduler:cell_sub_size_pair_stars",
                                space_subsize_pair_stars_default);
-  space_subsize_self_stars =
-      parser_get_opt_param_int(params, "Scheduler:cell_sub_size_self_stars",
-                               space_subsize_self_stars_default);
+  space_subsize_self_interactions =
+      parser_get_opt_param_int(params, "Scheduler:cell_sub_size_self_interactions",
+                               space_subsize_self_interactions_default);
   space_subsize_pair_grav =
       parser_get_opt_param_int(params, "Scheduler:cell_sub_size_pair_grav",
                                space_subsize_pair_grav_default);
@@ -1356,8 +1352,9 @@ void space_init(struct space *s, struct swift_params *params,
     message("max_size set to %d split_size set to %d", space_maxsize,
             space_splitsize);
     message("subdepth_grav set to %d", space_subdepth_diff_grav);
-    message("sub_size_pair_hydro set to %d, sub_size_self_hydro set to %d",
-            space_subsize_pair_hydro, space_subsize_self_hydro);
+    message(
+        "sub_size_pair_hydro set to %d, sub_size_self_interactions set to %d",
+        space_subsize_pair_hydro, space_subsize_self_interactions);
     message("sub_size_pair_grav set to %d, sub_size_self_grav set to %d",
             space_subsize_pair_grav, space_subsize_self_grav);
   }
@@ -2622,12 +2619,10 @@ void space_struct_dump(struct space *s, FILE *stream) {
                        "space_grid_split_threshold");
   restart_write_blocks(&space_subsize_pair_hydro, sizeof(int), 1, stream,
                        "space_subsize_pair_hydro", "space_subsize_pair_hydro");
-  restart_write_blocks(&space_subsize_self_hydro, sizeof(int), 1, stream,
-                       "space_subsize_self_hydro", "space_subsize_self_hydro");
   restart_write_blocks(&space_subsize_pair_stars, sizeof(int), 1, stream,
                        "space_subsize_pair_stars", "space_subsize_pair_stars");
-  restart_write_blocks(&space_subsize_self_stars, sizeof(int), 1, stream,
-                       "space_subsize_self_stars", "space_subsize_self_stars");
+  restart_write_blocks(&space_subsize_self_interactions, sizeof(int), 1, stream,
+                       "space_subsize_self_interactions", "space_subsize_self_interactions");
   restart_write_blocks(&space_subsize_pair_grav, sizeof(int), 1, stream,
                        "space_subsize_pair_grav", "space_subsize_pair_grav");
   restart_write_blocks(&space_subsize_self_grav, sizeof(int), 1, stream,
@@ -2733,12 +2728,10 @@ void space_struct_restore(struct space *s, FILE *stream) {
                       "space_grid_split_threshold");
   restart_read_blocks(&space_subsize_pair_hydro, sizeof(int), 1, stream, NULL,
                       "space_subsize_pair_hydro");
-  restart_read_blocks(&space_subsize_self_hydro, sizeof(int), 1, stream, NULL,
-                      "space_subsize_self_hydro");
   restart_read_blocks(&space_subsize_pair_stars, sizeof(int), 1, stream, NULL,
                       "space_subsize_pair_stars");
-  restart_read_blocks(&space_subsize_self_stars, sizeof(int), 1, stream, NULL,
-                      "space_subsize_self_stars");
+  restart_read_blocks(&space_subsize_self_interactions, sizeof(int), 1, stream, NULL,
+                      "space_subsize_self_interactions");
   restart_read_blocks(&space_subsize_pair_grav, sizeof(int), 1, stream, NULL,
                       "space_subsize_pair_grav");
   restart_read_blocks(&space_subsize_self_grav, sizeof(int), 1, stream, NULL,
