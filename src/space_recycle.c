@@ -125,6 +125,8 @@ void space_rebuild_recycle_mapper(void *map_data, int num_elements,
     c->grav.init = NULL;
     c->grav.init_out = NULL;
     c->hydro.extra_ghost = NULL;
+    c->hydro.extra_ghost_in = NULL;
+    c->hydro.extra_ghost_out = NULL;
     c->hydro.ghost_in = NULL;
     c->hydro.ghost_out = NULL;
     for (int i = 0; i < HYDRO_GHOST_NTASK; i++) {
