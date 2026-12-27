@@ -24,6 +24,7 @@
 #define SWIFT_TASK_H
 
 #include <config.h>
+#include <stdint.h>
 
 /* MPI headers. */
 #ifdef WITH_MPI
@@ -264,6 +265,9 @@ struct task {
   /*! Weight of the task */
   float weight;
 
+  /*! Estimated computational cost of the task */
+  uint32_t cost;
+
   /*! Number of tasks unlocked by this one */
   int nr_unlock_tasks;
 
@@ -281,6 +285,10 @@ struct task {
 
   /*! Is this task implicit (i.e. does not do anything) ? */
   char implicit;
+
+  /* A hot task is a task that is high-priority and should be picked
+   * up by any worker before taking any other tasks, even their own. */
+  char hot;
 
 #ifdef SWIFT_DEBUG_TASKS
   /*! ID of the queue or runner owning this task */

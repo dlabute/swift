@@ -28,7 +28,6 @@
 #include <config.h>
 
 /* Includes. */
-#include "barrier.h"
 #include "clocks.h"
 #include "collectgroup.h"
 #include "ic_info.h"
@@ -106,7 +105,6 @@ enum engine_step_properties {
   engine_step_prop_fof = (1 << 7),
   engine_step_prop_mesh = (1 << 8),
   engine_step_prop_power_spectra = (1 << 9),
-  engine_step_prop_done = (1 << 10),
 };
 
 /* Some constants */
@@ -444,10 +442,6 @@ struct engine {
   /* The current step number. */
   int step;
 
-  /* Data for the threads' barrier. */
-  swift_barrier_t wait_barrier;
-  swift_barrier_t run_barrier;
-
   /* ID of the node this engine lives on. */
   int nr_nodes, nodeID;
 
@@ -693,7 +687,6 @@ struct engine {
 
 /* Function prototypes, engine.c. */
 void engine_addlink(struct engine *e, struct link **l, struct task *t);
-void engine_barrier(struct engine *e);
 void engine_compute_next_snapshot_time(struct engine *e, const int restart);
 void engine_compute_next_stf_time(struct engine *e);
 void engine_compute_next_fof_time(struct engine *e);

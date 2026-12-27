@@ -530,7 +530,6 @@ void task_unlock(struct task *t) {
 
   /* Act based on task type. */
   switch (type) {
-
     case task_type_kick1:
     case task_type_kick2:
     case task_type_csds:
@@ -720,7 +719,6 @@ int task_lock(struct task *t) {
   struct cell *ci = t->ci, *cj = t->cj;
 
   switch (type) {
-
     /* Communication task? */
     case task_type_recv:
     case task_type_send:

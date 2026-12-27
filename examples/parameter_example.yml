@@ -130,7 +130,6 @@ FOF:
 
 # Parameters for the task scheduling
 Scheduler:
-  nr_queues:                 0         # (Optional) The number of task queues to use. Use 0  to let the system decide.
   cell_max_size:             8000000   # (Optional) Maximal number of interactions per task if we force the split (this is the default value).
   cell_sub_size_pair_hydro:  256000000 # (Optional) Maximal number of hydro-hydro interactions per sub-pair hydro/star task (this is the default value).
   cell_sub_size_self_hydro:  32000     # (Optional) Maximal number of hydro-hydro interactions per sub-self hydro/star task (this is the default value).
