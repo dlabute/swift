@@ -20,6 +20,10 @@
 /* This object's header. */
 #include "neutrino.h"
 
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Standard headers */
 #include <math.h>
 
@@ -215,7 +219,7 @@ void compute_neutrino_diagnostics(
                     ppi_sum, mass_sum, weight2_sum};
   double total_sums[7];
 
-  MPI_Reduce(sums, total_sums, 7, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD);
+  smpi_reduce(sums, total_sums, 7, SMPI_DOUBLE, SMPI_SUM, 0);
 
   double total_p = total_sums[0];
   double total_p2 = total_sums[1];

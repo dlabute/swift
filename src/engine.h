@@ -27,11 +27,6 @@
 /* Config parameters. */
 #include <config.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* Includes. */
 #include "barrier.h"
 #include "clocks.h"

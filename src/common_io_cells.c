@@ -179,7 +179,7 @@ long long IO_COUNT_PARTICLES_TO_WRITE(neutrinos, neutrinos);
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /**
@@ -489,70 +489,58 @@ void io_write_cell_offsets(hid_t h_grp, const int cdim[3], const double dim[3],
 #ifdef WITH_MPI
   /* Now, reduce all the arrays. Note that we use a bit-wise OR here. This
      is safe as we made sure only local cells have non-zero values. */
-  MPI_Allreduce(MPI_IN_PLACE, count_part, nr_cells, MPI_LONG_LONG_INT, MPI_BOR,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, count_gpart, nr_cells, MPI_LONG_LONG_INT, MPI_BOR,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, count_background_gpart, nr_cells,
-                MPI_LONG_LONG_INT, MPI_BOR, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, count_sink, nr_cells, MPI_LONG_LONG_INT, MPI_BOR,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, count_spart, nr_cells, MPI_LONG_LONG_INT, MPI_BOR,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, count_bpart, nr_cells, MPI_LONG_LONG_INT, MPI_BOR,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, count_nupart, nr_cells, MPI_LONG_LONG_INT,
-                MPI_BOR, MPI_COMM_WORLD);
+  smpi_allreduce(count_part, count_part, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(count_gpart, count_gpart, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(count_background_gpart, count_background_gpart, nr_cells,
+                 SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(count_sink, count_sink, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(count_spart, count_spart, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(count_bpart, count_bpart, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(count_nupart, count_nupart, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
 
-  MPI_Allreduce(MPI_IN_PLACE, offset_part, nr_cells, MPI_LONG_LONG_INT, MPI_BOR,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, offset_gpart, nr_cells, MPI_LONG_LONG_INT,
-                MPI_BOR, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, offset_background_gpart, nr_cells,
-                MPI_LONG_LONG_INT, MPI_BOR, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, offset_sink, nr_cells, MPI_LONG_LONG_INT, MPI_BOR,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, offset_spart, nr_cells, MPI_LONG_LONG_INT,
-                MPI_BOR, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, offset_bpart, nr_cells, MPI_LONG_LONG_INT,
-                MPI_BOR, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, offset_nupart, nr_cells, MPI_LONG_LONG_INT,
-                MPI_BOR, MPI_COMM_WORLD);
+  smpi_allreduce(offset_part, offset_part, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(offset_gpart, offset_gpart, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(offset_background_gpart, offset_background_gpart, nr_cells,
+                 SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(offset_sink, offset_sink, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(offset_spart, offset_spart, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(offset_bpart, offset_bpart, nr_cells, SMPI_LONG_LONG, SMPI_BOR);
+  smpi_allreduce(offset_nupart, offset_nupart, nr_cells, SMPI_LONG_LONG,
+                 SMPI_BOR);
 
   /* For the centres we use a sum as MPI does not like bit-wise operations
      on floating point numbers */
-  MPI_Allreduce(MPI_IN_PLACE, centres, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_allreduce(centres, centres, (size_t)3 * nr_cells, SMPI_DOUBLE, SMPI_SUM);
 
-  MPI_Allreduce(MPI_IN_PLACE, min_part_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, min_gpart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, min_gpart_background_pos, 3 * nr_cells,
-                MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, min_spart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, min_bpart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, min_sink_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, min_nupart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_allreduce(min_part_pos, min_part_pos, (size_t)3 * nr_cells, SMPI_DOUBLE,
+                 SMPI_SUM);
+  smpi_allreduce(min_gpart_pos, min_gpart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(min_gpart_background_pos, min_gpart_background_pos,
+                 (size_t)3 * nr_cells, SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(min_spart_pos, min_spart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(min_bpart_pos, min_bpart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(min_sink_pos, min_sink_pos, (size_t)3 * nr_cells, SMPI_DOUBLE,
+                 SMPI_SUM);
+  smpi_allreduce(min_nupart_pos, min_nupart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
 
-  MPI_Allreduce(MPI_IN_PLACE, max_part_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_gpart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_gpart_background_pos, 3 * nr_cells,
-                MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_spart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_bpart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_sink_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
-  MPI_Allreduce(MPI_IN_PLACE, max_nupart_pos, 3 * nr_cells, MPI_DOUBLE, MPI_SUM,
-                MPI_COMM_WORLD);
+  smpi_allreduce(max_part_pos, max_part_pos, (size_t)3 * nr_cells, SMPI_DOUBLE,
+                 SMPI_SUM);
+  smpi_allreduce(max_gpart_pos, max_gpart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(max_gpart_background_pos, max_gpart_background_pos,
+                 (size_t)3 * nr_cells, SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(max_spart_pos, max_spart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(max_bpart_pos, max_bpart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
+  smpi_allreduce(max_sink_pos, max_sink_pos, (size_t)3 * nr_cells, SMPI_DOUBLE,
+                 SMPI_SUM);
+  smpi_allreduce(max_nupart_pos, max_nupart_pos, (size_t)3 * nr_cells,
+                 SMPI_DOUBLE, SMPI_SUM);
 #endif
 
   /* When writing a single file, only rank 0 writes the meta-data */

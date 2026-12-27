@@ -20,6 +20,11 @@
 /* Config parameters. */
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* This object's header. */
 #include "engine.h"
 
@@ -330,19 +335,17 @@ void engine_split_gas_particles(struct engine *e) {
 
   /* Get the global offset to generate new IDs (the *2 is to respect the ID
    * parity) */
-  long long expected_count_id = 2 * counter * (particle_split_factor - 1);
-  long long offset_id = 0;
+  const size_t expected_count_id = 2 * counter * (particle_split_factor - 1);
+  size_t id_prefix = 0;
 #ifdef WITH_MPI
-  MPI_Exscan(&expected_count_id, &offset_id, 1, MPI_LONG_LONG_INT, MPI_SUM,
-             MPI_COMM_WORLD);
+  smpi_exscan_sum(&expected_count_id, &id_prefix, 1);
 #endif
-  offset_id += e->max_parts_id + 1;
+  const long long offset_id = e->max_parts_id + 1 + (long long)id_prefix;
 
   /* Store the new maximal id */
-  e->max_parts_id = offset_id + expected_count_id;
+  e->max_parts_id = offset_id + (long long)expected_count_id;
 #ifdef WITH_MPI
-  MPI_Bcast(&e->max_parts_id, 1, MPI_LONG_LONG_INT, e->nr_nodes - 1,
-            MPI_COMM_WORLD);
+  smpi_bcast(&e->max_parts_id, sizeof(e->max_parts_id), e->nr_nodes - 1);
 #endif
 
   /* Each node now has a unique range of IDs [offset_id, offset_id + count_id]
@@ -459,9 +462,10 @@ void engine_split_gas_particles(struct engine *e) {
   if (lock_destroy(&data_split.lock) != 0) error("Error destroying lock");
 
   /* Check that ID assignment went well */
-  if (!generate_random_ids && 2 * local_count_id != expected_count_id)
+  if (!generate_random_ids &&
+      2 * local_count_id != (long long)expected_count_id)
     error(
-        "Something went wrong when assigning new IDs expected count=%lld "
+        "Something went wrong when assigning new IDs expected count=%zu "
         "actual count=%lld",
         expected_count_id, local_count_id);
 
@@ -491,7 +495,7 @@ void engine_init_split_gas_particles(struct engine *e) {
     if (engine_rank == 0) safe_checkdir("splits", /*create=*/1);
 
 #ifdef WITH_MPI
-    MPI_Barrier(MPI_COMM_WORLD);
+    smpi_barrier();
 #endif
 
     /* Create the logger files and add a header */

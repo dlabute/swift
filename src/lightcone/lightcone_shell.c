@@ -20,6 +20,11 @@
 /* Config parameters. */
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Some standard headers. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -183,12 +188,11 @@ struct lightcone_shell *lightcone_shell_array_init(
   if (engine_rank == 0)
     read_shell_radii(cosmo, radius_file, &nr_shells, &shell);
 #ifdef WITH_MPI
-  MPI_Bcast(&nr_shells, 1, MPI_INT, 0, MPI_COMM_WORLD);
+  smpi_bcast(&nr_shells, sizeof(nr_shells), 0);
   if (engine_rank != 0)
     shell = (struct lightcone_shell *)malloc(sizeof(struct lightcone_shell) *
                                              nr_shells);
-  MPI_Bcast(shell, sizeof(struct lightcone_shell) * nr_shells, MPI_BYTE, 0,
-            MPI_COMM_WORLD);
+  smpi_bcast(shell, sizeof(*shell) * nr_shells, 0);
 #endif
 
   /* Compute expansion factor at shell edges */
@@ -214,8 +218,8 @@ struct lightcone_shell *lightcone_shell_array_init(
 
   int comm_rank = 0, comm_size = 1;
 #ifdef WITH_MPI
-  MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
-  MPI_Comm_rank(MPI_COMM_WORLD, &comm_rank);
+  comm_size = smpi_get_size();
+  comm_rank = smpi_get_rank();
 #endif
 
   /* Determine how healpix maps will be distributed between MPI ranks */
@@ -834,8 +838,8 @@ void lightcone_shell_flush_map_updates_for_type(
 
   int comm_rank = 0, comm_size = 1;
 #ifdef WITH_MPI
-  MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
-  MPI_Comm_rank(MPI_COMM_WORLD, &comm_rank);
+  comm_size = smpi_get_size();
+  comm_rank = smpi_get_rank();
 #endif
 
   /* Information needed by mapper functions */
@@ -882,8 +886,7 @@ void lightcone_shell_flush_map_updates_for_type(
   /* To minimize memory usage we don't process all of the blocks at once.
      Determine the maximum number of blocks on any rank. */
   int max_nr_blocks;
-  MPI_Allreduce(&nr_blocks, &max_nr_blocks, 1, MPI_INT, MPI_MAX,
-                MPI_COMM_WORLD);
+  smpi_allreduce(&nr_blocks, &max_nr_blocks, 1, SMPI_INT, SMPI_MAX);
 
   /* Determine the maximum number of blocks to process per iteration */
   size_t max_bytes = max_map_update_send_size_mb * 1024.0 * 1024.0;
@@ -967,8 +970,7 @@ void lightcone_shell_flush_map_updates_for_type(
 
     /* Determine number of elements to receive */
     size_t *recv_count = (size_t *)malloc(comm_size * sizeof(size_t));
-    MPI_Alltoall(send_count, sizeof(size_t), MPI_BYTE, recv_count,
-                 sizeof(size_t), MPI_BYTE, MPI_COMM_WORLD);
+    smpi_alltoall(send_count, recv_count, sizeof(*send_count));
     size_t total_nr_recv = 0;
     for (int i = 0; i < comm_size; i += 1) total_nr_recv += recv_count[i];
 

@@ -23,7 +23,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 #include "atomic.h"
@@ -739,9 +739,8 @@ void find_intersecting_top_level_cells(
   }
 
 #ifdef WITH_MPI
-  if (MPI_Allreduce(MPI_IN_PLACE, &num_intersecting_top_level_cells, 1, MPI_INT,
-                    MPI_SUM, MPI_COMM_WORLD) != MPI_SUCCESS)
-    error("Failed to allreduce num_intersecting_top_level_cells.");
+  smpi_allreduce(&num_intersecting_top_level_cells,
+                 &num_intersecting_top_level_cells, 1, SMPI_INT, SMPI_SUM);
 #endif
 
   /* Store how many top level cells this LOS intersects. */
@@ -785,8 +784,7 @@ void do_line_of_sight(struct engine *e) {
 
 #ifdef WITH_MPI
   /* Share the list of LoS with all the MPI ranks */
-  MPI_Bcast(LOS_list, LOS_params->num_tot * sizeof(struct line_of_sight),
-            MPI_BYTE, 0, MPI_COMM_WORLD);
+  smpi_bcast(LOS_list, sizeof(*LOS_list) * LOS_params->num_tot, 0);
 #endif
 
   /* Node 0 creates the HDF5 file. */
@@ -809,7 +807,7 @@ void do_line_of_sight(struct engine *e) {
   }
 
 #ifdef WITH_MPI
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 #endif
 
   /* Keep track of the total number of parts in all sightlines. */
@@ -874,8 +872,8 @@ void do_line_of_sight(struct engine *e) {
     int *offsets = (int *)malloc(sizeof(int) * e->nr_nodes);
 
     /* How many parts does each rank have for this LOS? */
-    MPI_Allgather(&LOS_list[j].particles_in_los_local, 1, MPI_INT, counts, 1,
-                  MPI_INT, MPI_COMM_WORLD);
+    smpi_allgather(&LOS_list[j].particles_in_los_local, counts,
+                   sizeof(LOS_list[j].particles_in_los_local));
 
     int offset_count = 0;
     for (int k = 0; k < e->nr_nodes; k++) {
@@ -1029,24 +1027,11 @@ void do_line_of_sight(struct engine *e) {
 
 #ifdef WITH_MPI
     /* Collect all parts in this LOS to rank 0. */
-    if (e->nodeID == 0) {
-      MPI_Gatherv(MPI_IN_PLACE, 0, part_mpi_type, LOS_parts, counts, offsets,
-                  part_mpi_type, 0, MPI_COMM_WORLD);
-      MPI_Gatherv(MPI_IN_PLACE, 0, xpart_mpi_type, LOS_xparts, counts, offsets,
-                  xpart_mpi_type, 0, MPI_COMM_WORLD);
-      MPI_Gatherv(MPI_IN_PLACE, 0, gpart_mpi_type, LOS_gparts, counts, offsets,
-                  gpart_mpi_type, 0, MPI_COMM_WORLD);
-
-    } else {
-      MPI_Gatherv(LOS_parts, LOS_list[j].particles_in_los_local, part_mpi_type,
-                  LOS_parts, counts, offsets, part_mpi_type, 0, MPI_COMM_WORLD);
-      MPI_Gatherv(LOS_xparts, LOS_list[j].particles_in_los_local,
-                  xpart_mpi_type, LOS_xparts, counts, offsets, xpart_mpi_type,
-                  0, MPI_COMM_WORLD);
-      MPI_Gatherv(LOS_gparts, LOS_list[j].particles_in_los_local,
-                  gpart_mpi_type, LOS_gparts, counts, offsets, gpart_mpi_type,
-                  0, MPI_COMM_WORLD);
-    }
+    smpi_gatherv(LOS_parts, LOS_parts, counts, offsets, sizeof(*LOS_parts), 0);
+    smpi_gatherv(LOS_xparts, LOS_xparts, counts, offsets, sizeof(*LOS_xparts),
+                 0);
+    smpi_gatherv(LOS_gparts, LOS_gparts, counts, offsets, sizeof(*LOS_gparts),
+                 0);
 #endif
 
     /* Re-instate part->gpart pointer on teh receiving side */

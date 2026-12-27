@@ -96,4 +96,3 @@ Scheduler:
   task_level_output_frequency: 0
   tasks_per_cell: 100
   links_per_tasks: 25
-  mpi_message_limit: 4

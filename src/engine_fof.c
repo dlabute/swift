@@ -22,6 +22,11 @@
 /* Config parameters. */
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* This object's header. */
 #include "engine.h"
 
@@ -234,7 +239,7 @@ void engine_fof(struct engine *e, const int dump_results,
   fof_free_arrays(e->fof_properties);
 
 #ifdef WITH_MPI
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 #endif
 
   /* Restore the foreign buffers as they were*/

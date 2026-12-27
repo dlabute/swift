@@ -32,7 +32,4 @@ typedef int64_t pixel_index_t;
 /* Maximum pixel index (determines maximum map size) */
 #define MAX_PIXEL_INDEX INT64_MAX
 
-/* Corresponding MPI type */
-#define MPI_PIXEL_INDEX_T MPI_INT64_T
-
 #endif

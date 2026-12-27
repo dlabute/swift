@@ -1627,16 +1627,6 @@ does, so it is probably best to leave some head room.
 
 If these are exceeded you should get an obvious error message.
 
-Finally the parameter:
-
-.. code:: YAML
-
-  mpi_message_limit:         4096
-
-Defines the size (in bytes) below which MPI communication will be sent using
-non-buffered calls. These should have lower latency, but how that works or
-is honoured is an implementation question.
-
 
 .. _Parameters_domain_decomposition:
 

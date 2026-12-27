@@ -29,11 +29,6 @@
 #include <limits.h>
 #include <stdlib.h>
 
-/* MPI headers. */
-#ifdef WITH_MPI
-#include <mpi.h>
-#endif
-
 /* This object's header. */
 #include "runner.h"
 

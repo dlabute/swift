@@ -41,7 +41,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* Local headers. */
@@ -126,34 +126,17 @@ int main(int argc, char *argv[]) {
   int nr_nodes = 1, myrank = 0;
 
 #ifdef WITH_MPI
-  /* Start by initializing MPI. */
-  int res = 0, prov = 0;
-  if ((res = MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &prov)) !=
-      MPI_SUCCESS)
-    error("Call to MPI_Init failed with error %i.", res);
-  if (prov != MPI_THREAD_MULTIPLE)
-    error(
-        "MPI does not provide the level of threading"
-        " required (MPI_THREAD_MULTIPLE).");
-  if ((res = MPI_Comm_size(MPI_COMM_WORLD, &nr_nodes)) != MPI_SUCCESS)
-    error("MPI_Comm_size failed with error %i.", res);
-  if ((res = MPI_Comm_rank(MPI_COMM_WORLD, &myrank)) != MPI_SUCCESS)
-    error("Call to MPI_Comm_rank failed with error %i.", res);
+  /* Initialize SMPI and get the rank and size of this job. */
+  smpi_init();
 
   /* Make sure messages are stamped with the correct rank and step. */
-  engine_rank = myrank;
   engine_current_step = 0;
 
-  if ((res = MPI_Comm_set_errhandler(MPI_COMM_WORLD, MPI_ERRORS_RETURN)) !=
-      MPI_SUCCESS)
-    error("Call to MPI_Comm_set_errhandler failed with error %i.", res);
-  if (myrank == 0)
+  engine_rank = smpi_get_rank();
+  nr_nodes = smpi_get_size();
+  myrank = engine_rank;
+  if (engine_rank == 0)
     pretime_message("MPI is up and running with %i node(s).\n", nr_nodes);
-  if (nr_nodes == 1) {
-    pretime_message("WARNING: you are running with one MPI rank.");
-    pretime_message(
-        "WARNING: you should use the non-MPI version of this program.");
-  }
 #endif
 
 #ifdef WITH_LIKWID
@@ -168,7 +151,7 @@ int main(int argc, char *argv[]) {
   /* Sync all output messages starting now to avoid verbose output
    * interleaving with greeting. */
   fflush(stdout);
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 #endif
 
   int with_aff = 0;
@@ -456,10 +439,13 @@ int main(int argc, char *argv[]) {
   if (nr_pool_threads == -1) nr_pool_threads = nr_threads;
 
   /* Write output parameter file */
-  if (myrank == 0 && output_parameters_filename != NULL) {
-    io_write_output_field_parameter(output_parameters_filename, with_cosmology,
-                                    with_fof, with_structure_finding);
-    pretime_message("End of run.");
+  if (output_parameters_filename != NULL) {
+    if (myrank == 0) {
+      io_write_output_field_parameter(output_parameters_filename,
+                                      with_cosmology, with_fof,
+                                      with_structure_finding);
+      pretime_message("End of run.");
+    }
     return 0;
   }
 
@@ -860,7 +846,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef WITH_MPI
   /* Broadcast the parameter file */
-  MPI_Bcast(params, sizeof(struct swift_params), MPI_BYTE, 0, MPI_COMM_WORLD);
+  smpi_bcast(params, sizeof(*params), 0);
 #endif
 
   /* Read the provided output selection file, if available. Best to
@@ -1000,23 +986,31 @@ int main(int argc, char *argv[]) {
     }
 
 #ifdef WITH_MPI
-    /* Distribute the restart files, need one for each rank. */
+    /* Distribute one restart filename to each rank. */
+    SMPIMessageContext restart_context = smpi_create_message_context();
+    SMPIEnvelope envelope = {
+        .peer_rank = 0, .message_tag = 0, .message_context = restart_context};
+
     if (myrank == 0) {
 
       for (int i = 1; i < nr_nodes; i++) {
-        strcpy(restart_file, restart_files[i]);
-        MPI_Send(restart_file, 200, MPI_BYTE, i, 0, MPI_COMM_WORLD);
+        const size_t length = strlen(restart_files[i]) + 1;
+        if (length > sizeof(restart_file))
+          error("Restart filename too long for rank %d.", i);
+        envelope.peer_rank = i;
+        smpi_send_wait(envelope, restart_files[i], length);
       }
 
       /* Keep local file. */
+      if (strlen(restart_files[0]) >= sizeof(restart_file))
+        error("Restart filename too long for rank 0.");
       strcpy(restart_file, restart_files[0]);
 
       /* Finished with the list. */
       restart_locate_free(restart_nfiles, restart_files);
 
     } else {
-      MPI_Recv(restart_file, 200, MPI_BYTE, 0, 0, MPI_COMM_WORLD,
-               MPI_STATUS_IGNORE);
+      smpi_recv_wait(envelope, restart_file, sizeof(restart_file));
     }
     if (verbose > 1) message("local restart file = %s", restart_file);
 #else
@@ -1036,10 +1030,8 @@ int main(int argc, char *argv[]) {
     integertime_t max_ti_current = e.ti_current;
 
     /* Verify that everyone agrees on the current time */
-    MPI_Allreduce(&e.ti_current, &min_ti_current, 1, MPI_LONG_LONG_INT, MPI_MIN,
-                  MPI_COMM_WORLD);
-    MPI_Allreduce(&e.ti_current, &max_ti_current, 1, MPI_LONG_LONG_INT, MPI_MAX,
-                  MPI_COMM_WORLD);
+    smpi_allreduce(&e.ti_current, &min_ti_current, 1, SMPI_LONG_LONG, SMPI_MIN);
+    smpi_allreduce(&e.ti_current, &max_ti_current, 1, SMPI_LONG_LONG, SMPI_MAX);
 
     if (min_ti_current != max_ti_current) {
       if (myrank == 0)
@@ -1049,7 +1041,7 @@ int main(int argc, char *argv[]) {
         if (myrank == i)
           message("MPI rank %d reading file '%s' found an integer time= %lld",
                   myrank, restart_file, e.ti_current);
-        MPI_Barrier(MPI_COMM_WORLD);
+        smpi_barrier();
       }
 
       if (myrank == 0) error("Aborting");
@@ -1300,16 +1292,17 @@ int main(int argc, char *argv[]) {
                      &Nsink, &Nspart, &Nbpart, &flag_entropy_ICs, with_hydro,
                      with_gravity, with_sinks, with_stars, with_black_holes,
                      with_cosmology, cleanup_h, cleanup_sqrt_a, cosmo.h,
-                     cosmo.a, myrank, nr_nodes, MPI_COMM_WORLD, MPI_INFO_NULL,
-                     nr_threads, dry_run, remap_ids, &ics_metadata);
+                     cosmo.a, myrank, nr_nodes, smpi_get_comm_world(),
+                     MPI_INFO_NULL, nr_threads, dry_run, remap_ids,
+                     &ics_metadata);
 #else
     read_ic_serial(ICfileName, &us, dim, &parts, &gparts, &sinks, &sparts,
                    &bparts, &Ngas, &Ngpart, &Ngpart_background, &Nnupart,
                    &Nsink, &Nspart, &Nbpart, &flag_entropy_ICs, with_hydro,
                    with_gravity, with_sinks, with_stars, with_black_holes,
                    with_cosmology, cleanup_h, cleanup_sqrt_a, cosmo.h, cosmo.a,
-                   myrank, nr_nodes, MPI_COMM_WORLD, MPI_INFO_NULL, nr_threads,
-                   dry_run, remap_ids, &ics_metadata);
+                   myrank, nr_nodes, nr_threads, dry_run, remap_ids,
+                   &ics_metadata);
 #endif
 #else
     read_ic_single(ICfileName, &us, dim, &parts, &gparts, &sinks, &sparts,
@@ -1379,8 +1372,8 @@ int main(int argc, char *argv[]) {
     N_long[swift_type_dark_matter] =
         with_gravity ? Ngpart - Ngpart_background - Nbaryons - Nnupart : 0;
 
-    MPI_Allreduce(N_long, N_total, swift_type_count + 1, MPI_LONG_LONG_INT,
-                  MPI_SUM, MPI_COMM_WORLD);
+    smpi_allreduce(N_long, N_total, swift_type_count + 1, SMPI_LONG_LONG,
+                   SMPI_SUM);
 #else
     N_total[swift_type_gas] = Ngas;
     N_total[swift_type_dark_matter_background] = Ngpart_background;
@@ -1504,8 +1497,8 @@ int main(int argc, char *argv[]) {
     N_long[swift_type_sink] = s.nr_sinks;
     N_long[swift_type_black_hole] = s.nr_bparts;
     N_long[swift_type_neutrino] = s.nr_nuparts;
-    MPI_Allreduce(N_long, N_total, swift_type_count + 1, MPI_LONG_LONG_INT,
-                  MPI_SUM, MPI_COMM_WORLD);
+    smpi_allreduce(N_long, N_total, swift_type_count + 1, SMPI_LONG_LONG,
+                   SMPI_SUM);
 #else
     N_total[swift_type_gas] = s.nr_parts;
     N_total[swift_type_dark_matter] =
@@ -1637,14 +1630,13 @@ int main(int argc, char *argv[]) {
 
   /* Time to say good-bye if this was not a serious run. */
   if (dry_run) {
-#ifdef WITH_MPI
-    if ((res = MPI_Finalize()) != MPI_SUCCESS)
-      error("call to MPI_Finalize failed with error %i.", res);
-#endif
     if (myrank == 0)
       message("Time integration ready to start. End of dry-run.");
     engine_clean(&e, /*fof=*/0, /*restart=*/0);
     free(params);
+#ifdef WITH_MPI
+    smpi_shutdown();
+#endif
     return 0;
   }
 
@@ -2003,8 +1995,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef WITH_MPI
   partition_clean(&initial_partition, &reparttype);
-  if ((res = MPI_Finalize()) != MPI_SUCCESS)
-    error("call to MPI_Finalize failed with error %i.", res);
+  smpi_shutdown();
 #endif
 
   /* Say goodbye. */

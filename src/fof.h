@@ -193,7 +193,6 @@ struct cell_pair_indices {
 void fof_init(struct fof_props *props, struct swift_params *params,
               const struct phys_const *phys_const, const struct unit_system *us,
               const int stand_alone_fof);
-void fof_create_mpi_types(void);
 void fof_allocate(const struct space *s, struct fof_props *props);
 void fof_compute_local_sizes(struct fof_props *props, struct space *s);
 void fof_search_foreign_cells(struct fof_props *props, const struct space *s);
@@ -230,11 +229,5 @@ void rec_fof_attach_pair(const struct fof_props *props, const double dim[3],
 void fof_free_arrays(struct fof_props *props);
 void fof_struct_dump(const struct fof_props *props, FILE *stream);
 void fof_struct_restore(struct fof_props *props, FILE *stream);
-
-#ifdef WITH_MPI
-/* MPI data type for the particle transfers */
-extern MPI_Datatype fof_mpi_type;
-extern MPI_Datatype group_length_mpi_type;
-#endif
 
 #endif /* SWIFT_FOF_H */

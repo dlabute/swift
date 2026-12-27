@@ -20,6 +20,11 @@
 /* Config parameters. */
 #include <config.h>
 
+/* MPI headers. */
+#ifdef WITH_MPI
+#include "smpi.h"
+#endif
+
 /* Some standard headers. */
 #include <hdf5.h>
 #include <limits.h>
@@ -121,12 +126,11 @@ static void read_map_types_file(const char *map_types_file, int *nr_map_types,
   }
 
 #ifdef WITH_MPI
-  MPI_Bcast(&map_type_nr, 1, MPI_INT, 0, MPI_COMM_WORLD);
+  smpi_bcast(&map_type_nr, sizeof(map_type_nr), 0);
   if (engine_rank != 0)
     *map_types = (struct lightcone_map_type *)calloc(
         map_type_nr, sizeof(struct lightcone_map_type));
-  MPI_Bcast(*map_types, sizeof(struct lightcone_map_type) * map_type_nr,
-            MPI_BYTE, 0, MPI_COMM_WORLD);
+  smpi_bcast(*map_types, sizeof(**map_types) * map_type_nr, 0);
 #endif
 
   /* Return number of enabled map types */
@@ -793,7 +797,7 @@ void lightcone_init(struct lightcone_props *props, const int index,
     }
   }
 #ifdef WITH_MPI
-  MPI_Barrier(MPI_COMM_WORLD);
+  smpi_barrier();
 #endif
 #else
   error("Need HEALPix C API to make lightcones");
@@ -916,8 +920,8 @@ void lightcone_flush_particle_buffers(struct lightcone_props *props, double a,
       int comm_rank = 0;
       int comm_size = 1;
 #ifdef WITH_MPI
-      MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
-      MPI_Comm_rank(MPI_COMM_WORLD, &comm_rank);
+      comm_size = smpi_get_size();
+      comm_rank = smpi_get_rank();
 #endif
       io_write_attribute_i(group_id, "mpi_rank", comm_rank);
       io_write_attribute_i(group_id, "nr_mpi_ranks", comm_size);
@@ -1046,7 +1050,7 @@ void lightcone_dump_completed_shells(struct lightcone_props *props,
 
   int comm_size = 1;
 #ifdef WITH_MPI
-  MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+  comm_size = smpi_get_size();
 #endif
 
   /* Get number of shells and maps per shell */
@@ -1099,7 +1103,7 @@ void lightcone_dump_completed_shells(struct lightcone_props *props,
                        props->subdir, props->basename, shell_nr);
         if (engine_rank == 0) safe_checkdir(fname, 1);
 #ifdef WITH_MPI
-        MPI_Barrier(MPI_COMM_WORLD);
+        smpi_barrier();
 #endif
 
         /* Get the name of the file to write:
@@ -1125,7 +1129,8 @@ void lightcone_dump_completed_shells(struct lightcone_props *props,
 #ifdef WITH_MPI
 #ifdef HAVE_PARALLEL_HDF5
         if (!props->distributed_maps) {
-          if (H5Pset_fapl_mpio(fapl_id, MPI_COMM_WORLD, MPI_INFO_NULL) < 0)
+          if (H5Pset_fapl_mpio(fapl_id, smpi_get_comm_world(), MPI_INFO_NULL) <
+              0)
             error("Unable to set HDF5 MPI-IO file access mode");
           collective = 1;
         }
@@ -1706,14 +1711,14 @@ void lightcone_write_index(struct lightcone_props *props,
                            const struct unit_system *snapshot_units) {
   int comm_size = 1;
 #ifdef WITH_MPI
-  MPI_Comm_size(MPI_COMM_WORLD, &comm_size);
+  comm_size = smpi_get_size();
 #endif
 
   /* Collect current file index on each rank */
   int *current_file_on_rank = (int *)malloc(sizeof(int) * comm_size);
 #ifdef WITH_MPI
-  MPI_Gather(&props->current_file, 1, MPI_INT, current_file_on_rank, 1, MPI_INT,
-             0, MPI_COMM_WORLD);
+  smpi_gather(&props->current_file, current_file_on_rank,
+              sizeof(props->current_file), 0);
 #else
   current_file_on_rank[0] = props->current_file;
 #endif

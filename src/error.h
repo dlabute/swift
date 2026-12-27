@@ -30,7 +30,7 @@
 
 /* MPI headers. */
 #ifdef WITH_MPI
-#include <mpi.h>
+#include "smpi.h"
 #endif
 
 /* Local headers. */
@@ -65,7 +65,7 @@ extern int engine_rank;
             ##__VA_ARGS__);                                                \
     memdump(engine_rank);                                                  \
     fflush(stderr);                                                        \
-    MPI_Abort(MPI_COMM_WORLD, -1);                                         \
+    smpi_abort();                                                          \
   })
 #else
 extern int engine_rank;
@@ -77,42 +77,6 @@ extern int engine_rank;
     memdump(engine_rank);                                                  \
     fflush(stderr);                                                        \
     swift_abort(1);                                                        \
-  })
-#endif
-
-#ifdef WITH_MPI
-extern int engine_rank;
-/**
- * @brief MPI error macro. Prints the message given in argument,
- *                         followed by the MPI error string and aborts.
- *
- */
-#define mpi_error(res, s, ...)                                             \
-  ({                                                                       \
-    fflush(stdout);                                                        \
-    fprintf(stderr, "[%04i] %s %s:%s():%i: " s "\n", engine_rank,          \
-            clocks_get_timesincestart(), __FILE__, __FUNCTION__, __LINE__, \
-            ##__VA_ARGS__);                                                \
-    int len = 1024;                                                        \
-    char buf[len];                                                         \
-    MPI_Error_string(res, buf, &len);                                      \
-    fprintf(stderr, "%s\n\n", buf);                                        \
-    memdump(engine_rank);                                                  \
-    fflush(stderr);                                                        \
-    MPI_Abort(MPI_COMM_WORLD, -1);                                         \
-  })
-
-#define mpi_error_string(res, s, ...)                                      \
-  ({                                                                       \
-    fflush(stdout);                                                        \
-    fprintf(stderr, "[%04i] %s %s:%s():%i: " s "\n", engine_rank,          \
-            clocks_get_timesincestart(), __FILE__, __FUNCTION__, __LINE__, \
-            ##__VA_ARGS__);                                                \
-    int len = 1024;                                                        \
-    char buf[len];                                                         \
-    MPI_Error_string(res, buf, &len);                                      \
-    fprintf(stderr, "%s\n\n", buf);                                        \
-    fflush(stderr);                                                        \
   })
 #endif
 
@@ -191,7 +155,7 @@ extern int engine_rank;
               engine_rank, clocks_get_timesincestart(), __FILE__,             \
               __FUNCTION__, __LINE__);                                        \
       fflush(stderr);                                                         \
-      MPI_Abort(MPI_COMM_WORLD, -1);                                          \
+      smpi_abort();                                                           \
     }                                                                         \
   })
 #else
