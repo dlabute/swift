@@ -23,10 +23,12 @@
 #include <config.h>
 
 /* Includes. */
+#include "clocks.h"
 #include "inline.h"
 #include "minmax.h"
 
 /* Standard includes */
+#include <stdatomic.h>
 #include <stdint.h>
 
 #define atomic_add(v, i) __sync_fetch_and_add(v, i)
@@ -66,6 +68,75 @@
 #define atomic_load_relaxed(v) __atomic_load_n(v, __ATOMIC_RELAXED)
 #define atomic_load_acquire(v) __atomic_load_n(v, __ATOMIC_ACQUIRE)
 #define atomic_load_seq_cst(v) __atomic_load_n(v, __ATOMIC_SEQ_CST)
+
+/* Cached atomic reads.
+ *
+ * Each cache belongs to one reader thread and refers to a C11 atomic
+ * variable that must remain valid for the lifetime of the cache.
+ * The refresh interval is in ticks (see clocks_to_ticks()).
+ *
+ * Cached values are hints only: they must not be used for synchronization
+ * or decisions that require an authoritative atomic read. Writers continue
+ * to use the original atomic variable. No memory is allocated here.
+ */
+#define atomic_cached_type(type)                                             \
+  struct {                                                                   \
+    const volatile _Atomic(type) *source;                                    \
+    type value;                                                              \
+    ticks last_refresh;                                                      \
+    ticks interval;                                                          \
+  }
+
+/* Default refresh interval: 0.1 ms (100 microseconds), in ticks.
+ * Can be overridden at build time with a value in ticks. */
+#ifndef atomic_cached_refresh_interval_default
+#define atomic_cached_refresh_interval_default (clocks_to_ticks(0.1))
+#endif
+
+/* Bind a thread-private cache and read its initial value.
+ * A zero interval selects atomic_cached_refresh_interval_default. */
+#define atomic_init_cached(c, v, i)                                          \
+  do {                                                                       \
+    __auto_type atomic_init_cache = (c);                                     \
+    atomic_init_cache->source = (v);                                         \
+    atomic_init_cache->interval = (i);                                       \
+    if (atomic_init_cache->interval == 0)                                    \
+      atomic_init_cache->interval = atomic_cached_refresh_interval_default;  \
+    atomic_init_cache->last_refresh = getticks();                            \
+    atomic_init_cache->value = atomic_load_explicit(                         \
+        atomic_init_cache->source, memory_order_relaxed);                    \
+  } while (0)
+
+/* Refresh the cached value immediately and return it. */
+#define atomic_refresh_cached(c)                                             \
+  ({                                                                         \
+    __auto_type atomic_refresh_cache = (c);                                  \
+    atomic_refresh_cache->last_refresh = getticks();                         \
+    atomic_refresh_cache->value = atomic_load_explicit(                      \
+        atomic_refresh_cache->source, memory_order_relaxed);                 \
+    atomic_refresh_cache->value;                                             \
+  })
+
+/* Return the cached value, refreshing only when its interval expires. */
+#define atomic_load_cached(c)                                        \
+  ({                                                                         \
+    __auto_type atomic_read_cache = (c);                                     \
+    const ticks atomic_read_now = getticks();                                \
+    if (atomic_read_now - atomic_read_cache->last_refresh >=                 \
+        atomic_read_cache->interval) {                                       \
+      atomic_read_cache->last_refresh = atomic_read_now;                     \
+      atomic_read_cache->value = atomic_load_explicit(                       \
+          atomic_read_cache->source, memory_order_relaxed);                  \
+    }                                                                        \
+    atomic_read_cache->value;                                                \
+  })
+
+/* Unbind the cache. It must be initialized again before use. */
+#define atomic_destroy_cached(c)                                             \
+  do {                                                                       \
+    __auto_type atomic_destroy_cache = (c);                                  \
+    atomic_destroy_cache->source = 0;                                        \
+  } while (0)
 
 /* Write a value. */
 #define atomic_store_release(v, n) __atomic_store_n(v, n, __ATOMIC_RELEASE)
