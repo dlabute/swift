@@ -23,10 +23,12 @@
 #include <config.h>
 
 /* Includes. */
+#include "clocks.h"
 #include "inline.h"
 #include "minmax.h"
 
 /* Standard includes */
+#include <stdatomic.h>
 #include <stdint.h>
 
 #define atomic_add(v, i) __sync_fetch_and_add(v, i)
@@ -37,6 +39,115 @@
 #define atomic_dec(v) atomic_sub(v, 1)
 #define atomic_cas(v, o, n) __sync_val_compare_and_swap(v, o, n)
 #define atomic_swap(v, n) __sync_lock_test_and_set(v, n)
+
+/* The ending of each name says what other threads are guaranteed to see.
+ *
+ * relaxed: Nothing about other variables. Use for simple counters.
+ *
+ * release and acquire: Use together, to pass data from one thread to another.
+ *
+ *     Thread 1:  data = 42;
+ *                atomic_store_release(&ready, 1);
+ *
+ *     Thread 2:  if (atomic_load_acquire(&ready) == 1) use(data);
+ *
+ *   If thread 2 sees ready == 1, it also sees data == 42.
+ *
+ * seq_cst: Like release and acquire, but all threads also see these
+ *          operations happen in the same order. The safest and slowest. */
+
+/* Add or subtract, and return the old value. */
+#define atomic_add_relaxed(v, i) __atomic_fetch_add(v, i, __ATOMIC_RELAXED)
+#define atomic_inc_relaxed(v) atomic_add_relaxed(v, 1)
+#define atomic_sub_relaxed(v, i) __atomic_fetch_sub(v, i, __ATOMIC_RELAXED)
+#define atomic_dec_relaxed(v) atomic_sub_relaxed(v, 1)
+#define atomic_sub_acquire(v, i) __atomic_fetch_sub(v, i, __ATOMIC_ACQUIRE)
+#define atomic_sub_release(v, i) __atomic_fetch_sub(v, i, __ATOMIC_RELEASE)
+
+/* Read a value. */
+#define atomic_load_relaxed(v) __atomic_load_n(v, __ATOMIC_RELAXED)
+#define atomic_load_acquire(v) __atomic_load_n(v, __ATOMIC_ACQUIRE)
+#define atomic_load_seq_cst(v) __atomic_load_n(v, __ATOMIC_SEQ_CST)
+
+/* Cached atomic reads.
+ *
+ * Each cache belongs to one reader thread and refers to a C11 atomic
+ * variable that must remain valid for the lifetime of the cache.
+ * The refresh interval is in ticks (see clocks_to_ticks()).
+ *
+ * Cached values are hints only: they must not be used for synchronization
+ * or decisions that require an authoritative atomic read. Writers continue
+ * to use the original atomic variable. No memory is allocated here.
+ */
+#define atomic_cached_type(type)                                             \
+  struct {                                                                   \
+    const volatile _Atomic(type) *source;                                    \
+    type value;                                                              \
+    ticks last_refresh;                                                      \
+    ticks interval;                                                          \
+  }
+
+/* Default refresh interval: 0.1 ms (100 microseconds), in ticks.
+ * Can be overridden at build time with a value in ticks. */
+#ifndef atomic_cached_refresh_interval_default
+#define atomic_cached_refresh_interval_default (clocks_to_ticks(0.1))
+#endif
+
+/* Bind a thread-private cache and read its initial value.
+ * A zero interval selects atomic_cached_refresh_interval_default. */
+#define atomic_init_cached(c, v, i)                                          \
+  do {                                                                       \
+    __auto_type atomic_init_cache = (c);                                     \
+    atomic_init_cache->source = (v);                                         \
+    atomic_init_cache->interval = (i);                                       \
+    if (atomic_init_cache->interval == 0)                                    \
+      atomic_init_cache->interval = atomic_cached_refresh_interval_default;  \
+    atomic_init_cache->last_refresh = getticks();                            \
+    atomic_init_cache->value = atomic_load_explicit(                         \
+        atomic_init_cache->source, memory_order_relaxed);                    \
+  } while (0)
+
+/* Refresh the cached value immediately and return it. */
+#define atomic_refresh_cached(c)                                             \
+  ({                                                                         \
+    __auto_type atomic_refresh_cache = (c);                                  \
+    atomic_refresh_cache->last_refresh = getticks();                         \
+    atomic_refresh_cache->value = atomic_load_explicit(                      \
+        atomic_refresh_cache->source, memory_order_relaxed);                 \
+    atomic_refresh_cache->value;                                             \
+  })
+
+/* Return the cached value, refreshing only when its interval expires. */
+#define atomic_load_cached(c)                                        \
+  ({                                                                         \
+    __auto_type atomic_read_cache = (c);                                     \
+    const ticks atomic_read_now = getticks();                                \
+    if (atomic_read_now - atomic_read_cache->last_refresh >=                 \
+        atomic_read_cache->interval) {                                       \
+      atomic_read_cache->last_refresh = atomic_read_now;                     \
+      atomic_read_cache->value = atomic_load_explicit(                       \
+          atomic_read_cache->source, memory_order_relaxed);                  \
+    }                                                                        \
+    atomic_read_cache->value;                                                \
+  })
+
+/* Unbind the cache. It must be initialized again before use. */
+#define atomic_destroy_cached(c)                                             \
+  do {                                                                       \
+    __auto_type atomic_destroy_cache = (c);                                  \
+    atomic_destroy_cache->source = 0;                                        \
+  } while (0)
+
+/* Write a value. */
+#define atomic_store_release(v, n) __atomic_store_n(v, n, __ATOMIC_RELEASE)
+#define atomic_store_seq_cst(v, n) __atomic_store_n(v, n, __ATOMIC_SEQ_CST)
+
+/* Write a value, and return the old one. */
+#define atomic_swap_acquire(v, n) __atomic_exchange_n(v, n, __ATOMIC_ACQUIRE)
+#define atomic_swap_release(v, n) __atomic_exchange_n(v, n, __ATOMIC_RELEASE)
+
+/* Full memory barrier. */
+#define atomic_fence() __atomic_thread_fence(__ATOMIC_SEQ_CST)
 
 /**
  * @brief Atomic min operation on ints.
