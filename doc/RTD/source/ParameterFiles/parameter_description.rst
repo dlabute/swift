@@ -1533,13 +1533,6 @@ tree is configured and defines some values for the related tasks.  In general
 these should be considered as tuning parameters, both for speed and memory
 use.
 
-.. code:: YAML
-
-   nr_queues: 0
-
-Defines the number of task queues used. These are normally set to one per
-thread and should be at least that number.
-
 A number of parameters decide how the cell tree will be split into sub-cells,
 according to the number of particles and their expected interaction count,
 and the type of interaction. These are:
