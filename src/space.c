@@ -77,7 +77,7 @@ int space_grid_split_threshold = space_grid_split_threshold_default;
 /* Recursion sizes */
 int space_recurse_size_self_hydro = space_recurse_size_self_hydro_default;
 int space_recurse_size_pair_hydro = space_recurse_size_pair_hydro_default;
-int space_recurse_size_self_stars = space_recurse_size_self_stars_default;
+int space_recurse_size_self_stars_gas = space_recurse_size_self_stars_gas_default;
 int space_recurse_size_pair_stars = space_recurse_size_pair_stars_default;
 int space_recurse_size_self_black_holes =
     space_recurse_size_self_black_holes_default;
@@ -1303,9 +1303,9 @@ void space_init(struct space *s, struct swift_params *params,
   space_recurse_size_pair_hydro =
       parser_get_opt_param_int(params, "Scheduler:cell_recurse_size_pair_hydro",
                                space_recurse_size_pair_hydro_default);
-  space_recurse_size_self_stars =
-      parser_get_opt_param_int(params, "Scheduler:cell_recurse_size_self_stars",
-                               space_recurse_size_self_stars_default);
+  space_recurse_size_self_stars_gas =
+      parser_get_opt_param_int(params, "Scheduler:cell_recurse_size_self_stars_gas",
+                               space_recurse_size_self_stars_gas_default);
   space_recurse_size_pair_stars =
       parser_get_opt_param_int(params, "Scheduler:cell_recurse_size_pair_stars",
                                space_recurse_size_pair_stars_default);
@@ -2650,9 +2650,9 @@ void space_struct_dump(struct space *s, FILE *stream) {
   restart_write_blocks(&space_recurse_size_pair_hydro, sizeof(int), 1, stream,
                        "space_recurse_size_pair_hydro",
                        "space_recurse_size_pair_hydro");
-  restart_write_blocks(&space_recurse_size_self_stars, sizeof(int), 1, stream,
-                       "space_recurse_size_self_stars",
-                       "space_recurse_size_self_stars");
+  restart_write_blocks(&space_recurse_size_self_stars_gas, sizeof(int), 1, stream,
+                       "space_recurse_size_self_stars_gas",
+                       "space_recurse_size_self_stars_gas");
   restart_write_blocks(&space_recurse_size_pair_stars, sizeof(int), 1, stream,
                        "space_recurse_size_pair_stars",
                        "space_recurse_size_pair_stars");
@@ -2759,8 +2759,8 @@ void space_struct_restore(struct space *s, FILE *stream) {
                       NULL, "space_recurse_size_self_hydro");
   restart_read_blocks(&space_recurse_size_pair_hydro, sizeof(int), 1, stream,
                       NULL, "space_recurse_size_pair_hydro");
-  restart_read_blocks(&space_recurse_size_self_stars, sizeof(int), 1, stream,
-                      NULL, "space_recurse_size_self_stars");
+  restart_read_blocks(&space_recurse_size_self_stars_gas, sizeof(int), 1, stream,
+                      NULL, "space_recurse_size_self_stars_gas");
   restart_read_blocks(&space_recurse_size_pair_stars, sizeof(int), 1, stream,
                       NULL, "space_recurse_size_pair_stars");
   restart_read_blocks(&space_recurse_size_self_black_holes, sizeof(int), 1,

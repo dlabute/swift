@@ -63,7 +63,7 @@ struct hydro_props;
 #define space_subsize_self_grav_default 32000
 #define space_recurse_size_self_hydro_default 100
 #define space_recurse_size_pair_hydro_default 100
-#define space_recurse_size_self_stars_default 100
+#define space_recurse_size_self_stars_gas_default 40000
 #define space_recurse_size_pair_stars_default 100
 #define space_recurse_size_self_black_holes_default 100
 #define space_recurse_size_pair_black_holes_default 100
@@ -91,7 +91,7 @@ extern int space_subsize_self_grav;
 extern int space_subdepth_diff_grav;
 extern int space_recurse_size_self_hydro;
 extern int space_recurse_size_pair_hydro;
-extern int space_recurse_size_self_stars;
+extern int space_recurse_size_self_stars_gas;
 extern int space_recurse_size_pair_stars;
 extern int space_recurse_size_self_black_holes;
 extern int space_recurse_size_pair_black_holes;
