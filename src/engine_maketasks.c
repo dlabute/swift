@@ -2608,7 +2608,7 @@ void engine_make_extra_hydroloop_tasks_mapper(void *map_data, int num_elements,
 #endif
   struct task *t_force = NULL;
   struct task *t_limiter = NULL;
-  struct task *t_star_self_density[STARS_SELF_NTASK] = {NULL};
+  struct task *t_star_self_density = NULL;
   struct task *t_star_pair_density = NULL;
   struct task *t_star_feedback = NULL;
   struct task *t_bh_density = NULL;
@@ -2670,12 +2670,6 @@ void engine_make_extra_hydroloop_tasks_mapper(void *map_data, int num_elements,
 
       /* The stellar feedback tasks */
       if (with_feedback) {
-
-        for (int i = 0; i < STARS_SELF_NTASK; i++) {
-          t_star_self_density[i] =
-              scheduler_addtask(sched, task_type_self,
-                                task_subtype_stars_density, i, 0, ci, NULL);
-        }
 
         t_star_feedback =
             scheduler_addtask(sched, task_type_self,
@@ -2742,9 +2736,6 @@ void engine_make_extra_hydroloop_tasks_mapper(void *map_data, int num_elements,
         engine_addlink(e, &ci->hydro.limiter, t_limiter);
       }
       if (with_feedback) {
-        for (int i = 0; i < STARS_SELF_NTASK; i++) {
-          engine_addlink(e, &ci->stars.density, t_star_self_density[i]);
-        }
         engine_addlink(e, &ci->stars.feedback, t_star_feedback);
 #ifdef EXTRA_STAR_LOOPS
         engine_addlink(e, &ci->stars.prepare1, t_star_prep1);
@@ -2796,24 +2787,45 @@ void engine_make_extra_hydroloop_tasks_mapper(void *map_data, int num_elements,
 
       if (with_feedback) {
 
-        for (int iself = 0; iself < STARS_SELF_NTASK; iself++) {
+        /* A cell can be over the limit on the number of interactions and still
+         * not be split, because its particles have a large search radius. Share
+         * the stars of such a cell between several tasks, so that each task is
+         * within the limit. */
+        const long long star_gas_interactions =
+            (long long)ci->stars.count * ci->hydro.count;
+        const long long nr_tasks_for_limit =
+            (star_gas_interactions + space_subsize_self_interactions - 1) /
+            space_subsize_self_interactions;
+
+        /* Make at least one task, but never more tasks than stars. */
+        ci->stars.nr_density_self_tasks =
+            max(1, min(nr_tasks_for_limit, ci->stars.count));
+
+        for (int i = 0; i < ci->stars.nr_density_self_tasks; i++) {
+
+          /* The task's flag says which share of the stars it does. */
+          t_star_self_density =
+              scheduler_addtask(sched, task_type_self,
+                                task_subtype_stars_density, i, 0, ci, NULL);
+
+          engine_addlink(e, &ci->stars.density, t_star_self_density);
 
           if (with_cooling) {
             scheduler_addunlock(sched, ci->hydro.super->hydro.cooling_out,
-                                t_star_self_density[iself]);
+                                t_star_self_density);
           }
 
           scheduler_addunlock(sched, ci->hydro.super->stars.drift,
-                              t_star_self_density[iself]);
+                              t_star_self_density);
           scheduler_addunlock(sched, ci->hydro.super->hydro.drift,
-                              t_star_self_density[iself]);
+                              t_star_self_density);
           scheduler_addunlock(sched, ci->hydro.super->stars.stars_in,
-                              t_star_self_density[iself]);
+                              t_star_self_density);
           scheduler_addunlock(sched, ci->hydro.super->stars.sorts,
-                              t_star_self_density[iself]);
+                              t_star_self_density);
           scheduler_addunlock(sched, ci->hydro.super->hydro.sorts,
-                              t_star_self_density[iself]);
-          scheduler_addunlock(sched, t_star_self_density[iself],
+                              t_star_self_density);
+          scheduler_addunlock(sched, t_star_self_density,
                               ci->hydro.super->stars.ghost_in);
         }
 

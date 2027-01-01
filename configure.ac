@@ -3287,16 +3287,6 @@ AC_ARG_WITH([stars-ghost-ntask],
 )
 AC_DEFINE_UNQUOTED([STARS_GHOST_NTASK], [$with_stars_ghost_ntask], [Number of stars density ghost tasks per cell])
 
-#  Number of stars density self tasks per cell
-AC_ARG_WITH([stars-self-ntask],
-   [AS_HELP_STRING([--with-stars-self-ntask=<ntask>],
-      [number of stars density self tasks to use per cell @<:@ default: 1@:>@]
-   )],
-   [with_stars_self_ntask="$withval"],
-   [with_stars_self_ntask="1"]
-)
-AC_DEFINE_UNQUOTED([STARS_SELF_NTASK], [$with_stars_self_ntask], [Number of stars density self tasks per cell])
-
 # Check for git, needed for revision stamps.
 AC_PATH_PROG([GIT_CMD], [git])
 AC_SUBST([GIT_CMD])

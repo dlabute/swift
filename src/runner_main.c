@@ -233,9 +233,11 @@ void *runner_main(void *data) {
           else if (t->subtype == task_subtype_limiter)
             runner_dosub_self1_limiter(r, ci, /*below_h_max=*/0, 1);
           else if (t->subtype == task_subtype_stars_density)
-            runner_dosub_self_stars_density(r, ci, /*offset=*/t->flags,
-                                            /*ntasks=*/STARS_SELF_NTASK,
-                                            /*below_h_max=*/0, 1);
+            /* Each task does its own share of the stars in the cell. */
+            runner_dosub_self_stars_density(
+                r, ci, /*offset=*/t->flags,
+                /*ntasks=*/ci->stars.nr_density_self_tasks,
+                /*below_h_max=*/0, 1);
 #ifdef EXTRA_STAR_LOOPS
           else if (t->subtype == task_subtype_stars_prep1)
             runner_dosub_self_stars_prep1(r, ci, /*offset=*/0, /*ntasks=*/1,

@@ -166,6 +166,10 @@ struct cell_stars {
 
   /*! Is the #spart data of this cell being used by a split task? */
   int split_task_hold;
+
+  /*! Number of self tasks that share the star density calculation of this
+   * cell. Set when the tasks are made. */
+  int nr_density_self_tasks;
 };
 
 #endif /* SWIFT_CELL_STARS_H */

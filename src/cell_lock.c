@@ -211,6 +211,9 @@ int cell_mlocktree(struct cell *c) {
 /**
  * @brief Lock a cell for access to its array of #spart and hold its parents.
  *
+ * Split tasks each use different #spart, so several of them can lock the same
+ * cell at the same time. Any other task has to wait until they are all done.
+ *
  * @param c The #cell.
  * @param split_task Is the locking task split?
  * @return 0 on success, 1 on failure
@@ -268,21 +271,20 @@ int cell_slocktree(struct cell *c, const int split_task) {
   struct cell *finger;
   for (finger = c->parent; finger != NULL; finger = finger->parent) {
 
-    /* First check if we have a split task "locking" the cell.
-     * (This only affects pair tasks, since we cannot be running a self on
-     * a different level in the tree). */
-    if (!split_task && finger->stars.split_task_hold) break;
-
     /* Lock this cell. */
     if (lock_trylock(&finger->stars.lock) != 0) break;
 
-    if (split_task) {
-      /* Increment the split task hold */
-      atomic_inc(&finger->stars.split_task_hold);
-    } else {
-      /* Increment the hold. */
-      atomic_inc(&finger->stars.hold);
+    /* Now that we have the lock, check if a split task is using the cell.
+     * (This only affects pair tasks, since we cannot be running a self on
+     * a different level in the tree). */
+    if (!split_task && finger->stars.split_task_hold) {
+      if (lock_unlock(&finger->stars.lock) != 0)
+        error("Failed to unlock cell.");
+      break;
     }
+
+    /* Increment the hold. */
+    atomic_inc(&finger->stars.hold);
 
     /* Unlock the cell. */
     if (lock_unlock(&finger->stars.lock) != 0) error("Failed to unlock cell.");
@@ -303,14 +305,8 @@ int cell_slocktree(struct cell *c, const int split_task) {
   else {
     /* Undo the holds up to finger. */
     for (struct cell *finger2 = c->parent; finger2 != finger;
-         finger2 = finger2->parent) {
-
-      if (split_task) {
-        atomic_dec(&finger2->stars.split_task_hold);
-      } else {
-        atomic_dec(&finger2->stars.hold);
-      }
-    }
+         finger2 = finger2->parent)
+      atomic_dec(&finger2->stars.hold);
 
     if (split_task) {
       /* remove the split task hold */
@@ -518,14 +514,8 @@ void cell_sunlocktree(struct cell *c, const int split_task) {
   }
 
   /* Climb up the tree and unhold the parents. */
-  for (struct cell *finger = c->parent; finger != NULL;
-       finger = finger->parent) {
-    if (split_task) {
-      atomic_dec(&finger->stars.split_task_hold);
-    } else {
-      atomic_dec(&finger->stars.hold);
-    }
-  }
+  for (struct cell *finger = c->parent; finger != NULL; finger = finger->parent)
+    atomic_dec(&finger->stars.hold);
 
   TIMER_TOC(timer_locktree);
 }
