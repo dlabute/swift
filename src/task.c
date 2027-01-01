@@ -584,7 +584,6 @@ void task_unlock(struct task *t) {
         cell_sink_unlocktree(ci);
       } else if (subtype == task_subtype_stars_density) {
         cell_sunlocktree(ci, /*split_task=*/(STARS_SELF_NTASK > 1));
-        cell_unlocktree(ci);
       } else if ((subtype == task_subtype_stars_prep1) ||
                  (subtype == task_subtype_stars_prep2) ||
                  (subtype == task_subtype_stars_feedback)) {
@@ -824,13 +823,8 @@ int task_lock(struct task *t) {
         if (cell_sink_locktree(ci) != 0) return 0;
       } else if (subtype == task_subtype_stars_density) {
         if (ci->stars.hold) return 0;
-        if (ci->hydro.hold) return 0;
         if (cell_slocktree(ci, /*split_task=*/(STARS_SELF_NTASK > 1)) != 0)
           return 0;
-        if (cell_locktree(ci) != 0) {
-          cell_sunlocktree(ci, /*split_task=*/(STARS_SELF_NTASK > 1));
-          return 0;
-        }
       } else if ((subtype == task_subtype_stars_prep1) ||
                  (subtype == task_subtype_stars_prep2) ||
                  (subtype == task_subtype_stars_feedback)) {
