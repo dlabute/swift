@@ -2799,7 +2799,9 @@ void engine_make_extra_hydroloop_tasks_mapper(void *map_data, int num_elements,
 
         /* Make at least one task, but never more tasks than stars. */
         ci->stars.nr_density_self_tasks =
-            max(1, min(nr_tasks_for_limit, ci->stars.count));
+            min(nr_tasks_for_limit, ci->stars.count);
+        if (ci->stars.nr_density_self_tasks < 1)
+          ci->stars.nr_density_self_tasks = 1;
 
         for (int i = 0; i < ci->stars.nr_density_self_tasks; i++) {
 
